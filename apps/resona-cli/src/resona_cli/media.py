@@ -1,4 +1,4 @@
-"""Shared engine of ``resona transcribe``, ``resona doc`` and ``resona postprocess``.
+"""Shared engine of ``resona transcribe``, ``resona doc``, ``resona omr`` and ``resona postprocess``.
 
 Hub mode uploads each file as an audio/document/text job, then (unless ``--no-wait``)
 waits and writes ``<stem>.md`` + ``<stem>.result.json``. ``--local`` runs the same
@@ -24,6 +24,7 @@ import typer
 from resona_client.client import (
     AudioOptions,
     DocumentOptions,
+    OmrOptions,
     TextOptions,
     JobTimeout,
     JobView,
@@ -36,7 +37,7 @@ from resona_job_core import PolicyDenied
 from .hub import EXIT_ERROR, EXIT_POLICY_DENIED, candidate_label, connect_hub, policy_summary
 from .outputs import OutputExists, OutputPaths, output_paths, result_metadata, write_result
 
-Options = Union[AudioOptions, DocumentOptions, TextOptions]
+Options = Union[AudioOptions, DocumentOptions, TextOptions, OmrOptions]
 EXIT_OUTPUT_COLLISION = 2
 
 

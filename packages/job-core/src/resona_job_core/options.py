@@ -7,9 +7,11 @@ Document fields left unset are resolved by the execution profile/engine.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .omr import FORM_ID_PATTERN
 
 # Document languages. Each OCR engine translates them to its own identifiers and rejects
 # languages it cannot serve offline (e.g. Korean on the bundled RapidOCR recognizer).
@@ -137,6 +139,40 @@ class DocumentOptions(BaseModel):
         return self
 
 
+# Ink colour mask. auto: estimated per page (a filled-in form keeps one pen). blue/black: only
+# ink of that colour counts. any: every dark pixel the reference page lacks counts.
+OmrPen = Literal["auto", "blue", "black", "any"]
+
+
+class OmrOptions(BaseModel):
+    """Typed form-OMR job options. Non-content only: form descriptions travel in the upload zip
+    (``resona_job_core.omr``), never here, because options are stored in the job snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    forms: list[Annotated[str, Field(pattern=FORM_ID_PATTERN)]] | None = Field(
+        default=None, min_length=1, description="Consider only these form ids from the package (default: all).",
+    )
+    pen: OmrPen = "auto"
+    dpi: int = Field(default=200, ge=100, le=400, description="Render resolution of PDF scan pages.")
+    # Inclusive, 1-based range of scan pages. Either bound may be omitted.
+    page_start: int | None = Field(default=None, ge=1)
+    page_end: int | None = Field(default=None, ge=1)
+    crops: bool = Field(default=False, description="Attach each field's scan area as a PNG (review view).")
+    weak_below: float = Field(
+        default=0.8, ge=0.0, le=1.0, description="A field whose best p is below this is 'weak'.",
+    )
+    multiple_above: float = Field(
+        default=0.3, ge=0.0, le=1.0, description="A single-choice field with two options above this is 'multiple'.",
+    )
+
+    @model_validator(mode="after")
+    def _check_page_range(self) -> OmrOptions:
+        if self.page_start is not None and self.page_end is not None and self.page_start > self.page_end:
+            raise ValueError("page_start must be <= page_end")
+        return self
+
+
 def document_options_conflict(
     options: DocumentOptions, ocr_engine: str, *, media_type: str | None = None,
 ) -> str | None:
@@ -188,5 +224,7 @@ __all__ = [
     "Language",
     "OcrEngine",
     "OcrMode",
+    "OmrOptions",
+    "OmrPen",
     "document_options_conflict",
 ]

@@ -36,6 +36,8 @@ from .options import (
     Language,
     OcrEngine,
     OcrMode,
+    OmrOptions,
+    OmrPen,
     TextOptions,
     document_options_conflict,
 )
@@ -43,6 +45,8 @@ from .results import BBox, JobResult, Page, PageBlock, Provenance, Segment, Stag
 
 __all__ = [
     "CLOUD_ASR_ENGINES",
+    "OmrOptions",
+    "OmrPen",
     "CLOUD_KINDS",
     "cloud_asr_endpoint_id",
     "Candidate",

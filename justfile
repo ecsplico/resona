@@ -191,9 +191,11 @@ bump version:
     uv run --package resona-api python scripts/gen_openapi.py
 
 # Regenerate contract/openapi.json, the published client contract (docs/reference/http-api.md),
-# and the TypeScript client's types generated from it (clients/hub-ts/src/schema.d.ts)
+# the form-OMR JSON Schemas (contract/omr/) and the TypeScript client's types generated from
+# the OpenAPI document (clients/hub-ts/src/schema.d.ts)
 contract:
     uv run python scripts/gen_openapi.py
+    uv run python scripts/gen_omr_schemas.py
     cd clients/hub-ts && bun install --frozen-lockfile && bun run generate
 
 # ── Tests ─────────────────────────────────────────────────────────────

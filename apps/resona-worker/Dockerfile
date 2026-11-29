@@ -6,7 +6,7 @@
 #                    provider key in the environment, e.g. DEEPGRAM_API_KEY)
 #   CUDA:            docker build -f apps/resona-worker/Dockerfile \
 #                      --build-arg BASE_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04 \
-#                      --build-arg WORKER_EXTRAS="--extra cuda --extra documents --extra diarize" .
+#                      --build-arg WORKER_EXTRAS="--extra cuda --extra documents --extra omr --extra diarize" .
 #
 # Torch: uv.lock pins the cu130 wheels on Linux. Builds with `--extra cuda` install
 # them; every other build installs the same torch/torchvision versions from the PyTorch
@@ -21,7 +21,7 @@ ARG BASE_IMAGE=python:3.12-slim
 # ---- build ----
 FROM python:3.12-slim AS builder
 
-ARG WORKER_EXTRAS="--extra audio-cpu --extra documents --extra cloud"
+ARG WORKER_EXTRAS="--extra audio-cpu --extra documents --extra omr --extra cloud"
 ARG TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV UV_PYTHON_INSTALL_DIR=/opt/python

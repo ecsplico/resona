@@ -72,6 +72,8 @@ class _Synthetic:
     # The primary stage must run on the candidate's accelerator. A DOCX runs no model, so its
     # Word backend reports ``cpu`` on every candidate.
     primary_on_candidate: bool = True
+    # Built in code (:mod:`.omr_fixture`) instead of read from the packaged fixtures.
+    generated: bool = False
 
 
 # Synthetic, non-sensitive fixtures shipped with the package (lower-cased expectations). A document
@@ -94,6 +96,9 @@ _SYNTHETIC: dict[str, tuple[_Synthetic, ...]] = {
             primary_on_candidate=False,
         ),
     ),
+    # A one-page form with four single-choice rows, one crossed: that row must read ``ok`` with
+    # its value, the others ``blank``. Needs no weights (classical OpenCV).
+    "omr": (_Synthetic(fixture="omr_synthetic.zip", language="de", options={}, expected=(), generated=True),),
 }
 
 # Two synthetic speakers (macOS `say`: Anna, then Eddy). Speaker 1's clip ends at 2.51 s,
@@ -112,7 +117,11 @@ def profile_candidates(settings: OrganizationSettings, profile: str) -> list[tup
         execution_profile = settings.execution_profiles[profile]
     except KeyError:
         raise PrepareError(f"execution profile {profile!r} is not defined in the settings") from None
-    pairs = [("audio", c) for c in execution_profile.audio] + [("document", c) for c in execution_profile.document]
+    pairs = (
+        [("audio", c) for c in execution_profile.audio]
+        + [("document", c) for c in execution_profile.document]
+        + [("omr", c) for c in execution_profile.omr]
+    )
     if not pairs:
         raise PrepareError(f"execution profile {profile!r} has no candidates")
     return pairs
@@ -289,11 +298,43 @@ def _check_result(kind: str, synthetic: _Synthetic, candidate: Candidate, run: _
     missing = [phrase for phrase in synthetic.expected if phrase not in text]
     if missing:
         raise PrepareError(f"{label} missed expected content ({len(missing)} phrase(s))")
-    primary = "asr" if kind == "audio" else "layout"
+    if kind == "omr" and not _omr_marks_read(result):
+        raise PrepareError(f"{label} misread the synthetic marks")
+    primary = {"audio": "asr", "omr": "omr"}.get(kind, "layout")
     accelerator = candidate.accelerator if synthetic.primary_on_candidate else "cpu"
     if not any(s.stage == primary and s.accelerator == accelerator for s in result.provenance.stages):
         raise PrepareError(f"{label} did not run {primary} on {accelerator}")
     return result
+
+
+def _omr_marks_read(result: JobResult) -> bool:
+    """The crossed row reads ``ok`` with its value; every other row reads ``blank``."""
+    from .omr_fixture import FIELDS, FORM_ID, MARKED_FIELD, MARKED_VALUE
+
+    fields = (result.structured.get("omr") or {}).get("fields") or {}
+    # Keys are field ids, prefixed ``<form>:`` only when two forms share an id.
+    found = {key.rsplit(":", 1)[-1]: field for key, field in fields.items() if field.get("form") == FORM_ID}
+    if len(found) != FIELDS:
+        return False
+    for name, field in found.items():
+        if name == MARKED_FIELD:
+            if field.get("state") != "ok" or field.get("value") != MARKED_VALUE:
+                return False
+        elif field.get("state") != "blank":
+            return False
+    return True
+
+
+def _fixture_bytes(synthetic: _Synthetic) -> bytes:
+    if not synthetic.generated:
+        with as_file(files("resona_worker") / "fixtures" / synthetic.fixture) as fixture:
+            return fixture.read_bytes()
+    try:
+        from .omr_fixture import omr_bundle
+
+        return omr_bundle()
+    except ImportError:
+        raise PrepareError("the omr engine is not installed in this environment (worker extra `omr`)") from None
 
 
 def _run_synthetic(
@@ -305,12 +346,10 @@ def _run_synthetic(
         "language": synthetic.language,
         "options": synthetic.options,
     }
-    with tempfile.TemporaryDirectory(prefix="resona-prepare-") as tmp, as_file(
-        files("resona_worker") / "fixtures" / synthetic.fixture
-    ) as fixture:
+    with tempfile.TemporaryDirectory(prefix="resona-prepare-") as tmp:
         scratch = Path(tmp)
-        input_path = scratch / f"input{fixture.suffix}"
-        input_path.write_bytes(fixture.read_bytes())
+        input_path = scratch / f"input{Path(synthetic.fixture).suffix}"
+        input_path.write_bytes(_fixture_bytes(synthetic))
         # A cloud candidate needs its provider key: it serves only non-private jobs, which
         # run with the worker's environment, and so does its synthetic run.
         private = candidate.accelerator != "external"

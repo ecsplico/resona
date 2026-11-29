@@ -62,7 +62,7 @@ Content-Type: multipart/form-data   (field: file)
 
 Returns `201 {"upload_id", "sha256", "size"}`. Empty file → `422 empty_upload`, unsupported media → `415 unsupported_media`, over 200 MiB → `413 too_large`. Both limits are enforced while streaming: the upload stops at the limit and nothing is kept. An upload that is not attached to a job expires after one hour. One upload can be used by exactly one job.
 
-Audio and document media are recognized by their magic bytes. Documents are PDF, PNG, JPEG, TIFF and Word DOCX (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`). ZIP magic alone is not enough for a DOCX: the package must contain `word/document.xml` and a `[Content_Types].xml` that declares the Word main part. Other ZIP-based Office formats (`.docm`, `.dotx`, `.xlsx`, `.pptx`, `.odt`) and legacy `.doc` → `415 unsupported_media`. A file that is neither, but is valid UTF-8 without NUL bytes (`.md`, `.txt`), is stored as a `text` upload for a [text job](#text-jobs); a text upload over `RESONA_MAX_TEXT_UPLOAD_BYTES` (default 2 MiB) → `413 too_large` as soon as the stream passes that size (the same applies to upload links). `POST /v1/audio/transcriptions` accepts media only.
+Audio and document media are recognized by their magic bytes. Documents are PDF, PNG, JPEG, TIFF and Word DOCX (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`). ZIP magic alone is not enough for a DOCX: the package must contain `word/document.xml` and a `[Content_Types].xml` that declares the Word main part. A ZIP laid out as a [form-OMR bundle](#form-omr-jobs) (a `scan.pdf` or `scan-001.png` … plus at least one `forms/<form-id>/form.json`) is stored as an `omr` upload (`application/zip`). Other ZIP-based Office formats (`.docm`, `.dotx`, `.xlsx`, `.pptx`, `.odt`), other ZIPs and legacy `.doc` → `415 unsupported_media`. A file that is neither, but is valid UTF-8 without NUL bytes (`.md`, `.txt`), is stored as a `text` upload for a [text job](#text-jobs); a text upload over `RESONA_MAX_TEXT_UPLOAD_BYTES` (default 2 MiB) → `413 too_large` as soon as the stream passes that size (the same applies to upload links). `POST /v1/audio/transcriptions` and testbench items accept media only.
 
 #### Upload through a single-use link
 
@@ -92,7 +92,7 @@ Content-Type: application/json
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `kind` | string | yes | `audio`, `document` or `text` (must match the upload, else `422 kind_mismatch`) |
+| `kind` | string | yes | `audio`, `document`, `text` or `omr` (must match the upload, else `422 kind_mismatch`) |
 | `upload_id` | string | yes | ID returned by `POST /v1/uploads` |
 | `execution_profile` | string | no | Execution profile from the organization settings |
 | `language` | string | no | Language code; defaults to the organization setting |
@@ -100,7 +100,7 @@ Content-Type: application/json
 | `profile` | string | no (yes for `text`) | Name of a postprocess profile stored on the hub |
 | `instructions` | string | no | 1–8000 characters of user instructions for the profile's `llm`/`extract` steps (see [User instructions](#user-instructions)). Without a profile that has such a step → `422 invalid_instructions` |
 | `context` | object | no | `{before?, selection?, after?}`, each at most 4000 characters, at least one with text: the text around the spot the result is inserted at (see [Insertion context](#insertion-context)). Without a profile that has an `llm`/`extract` step → `422 invalid_context`. Part of the `Idempotency-Key` match only when set |
-| `options` | object | no | Audio: `translate`, `word_timestamps`, `vad_filter`, `diarize` (label speakers; result segments carry `speaker`, only workers that diarize claim the job; left out, a production job takes the execution profile's `diarize` setting, default off). Document: see [Document options](#document-options) |
+| `options` | object | no | Audio: `translate`, `word_timestamps`, `vad_filter`, `diarize` (label speakers; result segments carry `speaker`, only workers that diarize claim the job; left out, a production job takes the execution profile's `diarize` setting, default off). Document: see [Document options](#document-options). OMR: see [Form OMR jobs](#form-omr-jobs) |
 | `private` | bool | no | Default `true`. `false` needs organization cloud approval, else `403 policy_denied` |
 | `provenance` | object | no | `project_id`, `session_id`, `source` (informational only) |
 | `webhook` | string | no | Name of an unrevoked [webhook endpoint](#webhook-endpoints-role-org_admin) of the organization, notified when the job completes, fails or is cancelled; unknown or revoked → `422 unknown_webhook`. Production jobs only (`422 invalid_request` otherwise). Part of the `Idempotency-Key` match only when set. Not part of the execution snapshot |
@@ -193,6 +193,32 @@ by OCR engine: every docling candidate of the execution profile can run it, what
 the job language. There is no DOCX-only worker capability: a worker serves DOCX with its approved docling
 tuples, and `resona-worker prepare` approves a docling tuple only when it converts both the scanned PDF
 fixture (with OCR, so orientation detection is needed) and a Word fixture.
+
+##### Form OMR jobs
+
+An `omr` job reads the marks on scanned, hand-filled paper forms. A job has one input file, so the client uploads
+one zip that holds the scan and the form descriptions:
+
+```
+job.omr.zip
+├── scan.pdf                    # or scan-001.png, scan-002.png, … (scan pages)
+└── forms/
+    └── <form-id>/
+        ├── form.json           # SurveyJS JSON with the "omr" extension, or omr-layout/v1
+        └── pages/1.png 2.png … # reference pages: the blank form
+```
+
+The hub checks only the entry names at upload (anything else → `415 unsupported_media`); the worker validates the
+contents and fails the job when they are invalid. A bundle may hold several forms: each scan page is matched to
+its form and page. Form descriptions travel in the zip, never in `options`, because options are stored in the
+job's execution snapshot. JSON Schemas: `contract/omr/*.schema.json`.
+
+Options (`OmrOptions`, unknown keys → `422 invalid_options`): `forms` (form ids to consider, at least one; default
+all in the bundle), `pen` (`auto`, `blue`, `black`, `any`; default `auto`), `dpi` (100–400, default 200, PDF scans),
+`page_start`/`page_end` (inclusive scan-page range), `crops` (attach each field's scan area), `weak_below` (0.8),
+`multiple_above` (0.3). Candidates come from the execution profile's `omr` list (default: `omr/opencv@cpu` in every
+profile); an empty list → `422 no_candidates`. The result is a `JobResult` of `kind: "omr"` with the marks in
+`structured["omr"]` (`omr-result/v1`) and a field | value | p | state table as `markdown`.
 
 #### List, get, cancel, delete
 

@@ -595,6 +595,104 @@ def test_other_zip_containers_stay_unsupported(http, fresh_org, client_headers, 
     assert resp.status_code == 415 and error_code(resp) == "unsupported_media"
 
 
+# ── Form OMR ─────────────────────────────────────────────────────────────────
+
+OMR = Candidate(engine="omr", model="opencv", accelerator="cpu")
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+def _omr_bundle(**extra: str) -> bytes:
+    return _package({"scan.pdf": PDF.decode(), "forms/phq-9/form.json": "{}", **extra})
+
+
+def _submit_omr(http, headers, data=None, **fields):
+    up = upload(http, headers, data or _omr_bundle(), name="job.omr.zip", ctype="application/zip")
+    assert up.status_code == 201, up.text
+    return submit(http, headers, {"kind": "omr", "upload_id": up.json()["upload_id"], **fields})
+
+
+def test_omr_bundle_is_an_omr_job_on_the_omr_candidate(http, fresh_org, client_headers):
+    headers = client_headers(fresh_org)
+
+    resp = _submit_omr(http, headers, execution_profile="mac-private", options={"forms": ["phq-9"], "pen": "blue"})
+
+    assert resp.status_code == 202, resp.text
+    job = job_row(resp.json()["job_id"])
+    snapshot = json.loads(job.execution_snapshot)
+    assert job.kind == snapshot["kind"] == "omr"
+    assert [Candidate.model_validate(c) for c in snapshot["candidates"]] == [OMR]
+    assert snapshot["options"]["forms"] == ["phq-9"] and snapshot["options"]["pen"] == "blue"
+    assert http.get(f"/v1/jobs/{job.id}", headers=headers).json()["kind"] == "omr"
+
+    _, worker = make_worker(fresh_org, capabilities=(OMR,))
+    beat = http.post("/v1/workers/heartbeat", headers=worker, json={
+        "worker_protocol": 1, "runtime_version": hub_release_id(), "ready": True,
+        "reported_capabilities": [OMR.model_dump(mode="json")], "features": sorted(known_features())})
+    assert beat.status_code == 200, beat.text
+    assert http.get(f"/v1/jobs/{job.id}", headers=headers).json()["queue_reason"] == "waiting_capacity"
+    granted = claim(http, worker, caps=(OMR,))
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["job_id"] == job.id
+
+
+def test_numbered_png_scans_make_an_omr_bundle(http, fresh_org, client_headers):
+    data = _package({"scan-001.png": "png", "scan-002.png": "png", "forms/a/form.json": "{}"})
+
+    assert _submit_omr(http, client_headers(fresh_org), data).status_code == 202
+
+
+def test_omr_job_needs_an_omr_candidate_in_its_profile(http, fresh_org, client_headers, store_settings):
+    profiles = {name: p.model_dump(mode="json") for name, p in default_settings().execution_profiles.items()}
+    profiles["mac-private"]["omr"] = []
+    store_settings(fresh_org, execution_profiles=profiles)
+
+    resp = _submit_omr(http, client_headers(fresh_org), execution_profile="mac-private")
+
+    assert resp.status_code == 422 and error_code(resp) == "no_candidates"
+
+
+@pytest.mark.parametrize(
+    "data, kind",
+    [(PDF, "omr"), (PNG, "omr"), (_ooxml("word/document.xml", _DOCX_MAIN), "omr"),
+     (_omr_bundle(), "document"), (_omr_bundle(), "audio")],
+    ids=["pdf-as-omr", "png-as-omr", "docx-as-omr", "bundle-as-document", "bundle-as-audio"],
+)
+def test_omr_kind_and_bundle_upload_must_match(http, fresh_org, client_headers, data, kind):
+    headers = client_headers(fresh_org)
+    up = upload(http, headers, data, name="file.bin", ctype="application/octet-stream")
+    assert up.status_code == 201, up.text
+
+    resp = submit(http, headers, {"kind": kind, "upload_id": up.json()["upload_id"]})
+
+    assert resp.status_code == 422 and error_code(resp) == "kind_mismatch"
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [{"scan.pdf": "x"}, {"forms/a/form.json": "{}"}, {"scan.pdf": "x", "forms/form.json": "{}"},
+     {"scan-1.jpg": "x", "forms/a/form.json": "{}"}],
+    ids=["no-forms", "no-scan", "form-outside-a-form-dir", "jpeg-scan"],
+)
+def test_zip_without_the_bundle_layout_is_unsupported(http, fresh_org, client_headers, parts):
+    resp = upload(http, client_headers(fresh_org), _package(parts), name="job.zip", ctype="application/zip")
+
+    assert resp.status_code == 415 and error_code(resp) == "unsupported_media"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"forms": []}, {"forms": ["Not A Slug!"]}, {"pen": "red"}, {"dpi": 50}, {"page_start": 3, "page_end": 2},
+     {"weak_below": 1.5}, {"ocr": "off"}],
+)
+def test_invalid_omr_options_are_rejected(http, fresh_org, client_headers, options):
+    headers = client_headers(fresh_org)
+
+    resp = _submit_omr(http, headers, options=options)
+
+    assert resp.status_code == 422 and error_code(resp) == "invalid_options"
+    assert http.get("/v1/jobs", headers=headers).json()["items"] == []
+
+
 # ── Admission policy and settings resolution ─────────────────────────────────
 
 def _cloud_profile_settings():

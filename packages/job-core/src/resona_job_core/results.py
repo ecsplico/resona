@@ -57,7 +57,7 @@ class StageProvenance(_Strict):
     execution process, recorded on stages that ran on ``cuda``/``metal``; stages run
     together by one engine call (Docling layout + table structure) share the value."""
 
-    stage: Literal["asr", "diarize", "ocr", "layout", "llm"]
+    stage: Literal["asr", "diarize", "ocr", "layout", "llm", "omr"]
     engine: str
     model: str
     model_revision: str | None = None
@@ -81,10 +81,14 @@ class JobResult(_Strict):
 
     ``text`` results (postprocess-only jobs) carry the uploaded text in ``raw_text``,
     the profile output in ``markdown`` and the input again in ``raw_markdown`` when
-    the profile changed it; they have no segments or pages."""
+    the profile changed it; they have no segments or pages.
+
+    ``omr`` results (scanned paper forms) carry the marks as ``structured["omr"]``, an
+    ``omr-result/v1`` document (:class:`resona_job_core.omr.OmrResult`); ``markdown`` and
+    ``raw_text`` hold a field | value | p | state table."""
 
     schema_version: Literal[1] = 1
-    kind: Literal["audio", "document", "text"]
+    kind: Literal["audio", "document", "text", "omr"]
     raw_text: str
     markdown: str
     raw_markdown: str | None = None

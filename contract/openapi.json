@@ -379,6 +379,13 @@
             },
             "title": "Document",
             "type": "array"
+          },
+          "omr": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "title": "Omr",
+            "type": "array"
           }
         },
         "title": "ExecutionProfile",
@@ -505,13 +512,14 @@
       },
       "JobResult": {
         "additionalProperties": false,
-        "description": "``markdown`` is the final text. ``raw_markdown`` holds the engine's Markdown\nbefore postprocessing; it is set only when a postprocess step changed it.\n\n``text`` results (postprocess-only jobs) carry the uploaded text in ``raw_text``,\nthe profile output in ``markdown`` and the input again in ``raw_markdown`` when\nthe profile changed it; they have no segments or pages.",
+        "description": "``markdown`` is the final text. ``raw_markdown`` holds the engine's Markdown\nbefore postprocessing; it is set only when a postprocess step changed it.\n\n``text`` results (postprocess-only jobs) carry the uploaded text in ``raw_text``,\nthe profile output in ``markdown`` and the input again in ``raw_markdown`` when\nthe profile changed it; they have no segments or pages.\n\n``omr`` results (scanned paper forms) carry the marks as ``structured[\"omr\"]``, an\n``omr-result/v1`` document (:class:`resona_job_core.omr.OmrResult`); ``markdown`` and\n``raw_text`` hold a field | value | p | state table.",
         "properties": {
           "kind": {
             "enum": [
               "audio",
               "document",
-              "text"
+              "text",
+              "omr"
             ],
             "title": "Kind",
             "type": "string"
@@ -662,7 +670,8 @@
             "enum": [
               "audio",
               "document",
-              "text"
+              "text",
+              "omr"
             ],
             "title": "Kind",
             "type": "string"
@@ -885,7 +894,8 @@
                 "enum": [
                   "audio",
                   "document",
-                  "text"
+                  "text",
+                  "omr"
                 ],
                 "type": "string"
               },
@@ -1860,7 +1870,8 @@
               "diarize",
               "ocr",
               "layout",
-              "llm"
+              "llm",
+              "omr"
             ],
             "title": "Stage",
             "type": "string"

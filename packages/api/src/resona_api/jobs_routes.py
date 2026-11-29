@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import zipfile
@@ -46,6 +47,7 @@ from resona_job_core import (
     Endpoint,
     EndpointKind,
     ExecutionProfile,
+    OmrOptions,
     OrganizationSettings,
     PolicyDenied,
     Stage,
@@ -100,6 +102,7 @@ MAX_UPLOAD_BYTES: int = config("RESONA_MAX_UPLOAD_BYTES", default=200 * 1024 * 1
 # The worker holds the text, its output and the input copy in memory and in one result JSON.
 MAX_TEXT_UPLOAD_BYTES: int = config("RESONA_MAX_TEXT_UPLOAD_BYTES", default=2 * 1024 * 1024, cast=int)
 _TEXT_TYPE = ("text", "text/plain")
+OMR_MEDIA = ("omr", "application/zip")
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
 MAX_JOB_REQUEST_BYTES = 64 * 1024
 UPLOAD_TTL = timedelta(hours=1)
@@ -133,7 +136,7 @@ class Provenance(BaseModel):
 class JobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["audio", "document", "text"]
+    kind: Literal["audio", "document", "text", "omr"]
     upload_id: str = Field(max_length=64)
     execution_profile: Optional[str] = Field(default=None, max_length=64)
     language: Optional[str] = Field(default=None, pattern=r"^[a-z]{2,3}$")
@@ -154,7 +157,9 @@ class JobRequest(BaseModel):
     webhook: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
-_OPTIONS_MODEL: dict[str, type[BaseModel]] = {"audio": AudioOptions, "document": DocumentOptions, "text": TextOptions}
+_OPTIONS_MODEL: dict[str, type[BaseModel]] = {
+    "audio": AudioOptions, "document": DocumentOptions, "text": TextOptions, "omr": OmrOptions,
+}
 
 
 def snapshot_options(options: BaseModel) -> dict[str, Any]:
@@ -391,6 +396,32 @@ def sniff_docx(path: Path) -> bool:
     return len(content_types) <= _CONTENT_TYPES_MAX_BYTES and _DOCX_MAIN_PART in content_types
 
 
+_OMR_SCAN = re.compile(r"^scan(\.pdf|-\d{1,4}\.png)$")
+_OMR_FORM = re.compile(r"^forms/[^/]+/form\.json$")
+
+
+def sniff_omr_bundle(path: Path) -> bool:
+    """True when ``path`` is a ZIP laid out as a form-OMR bundle: a scan (``scan.pdf`` or
+    ``scan-001.png`` …) and at least one ``forms/<form-id>/form.json``. Names only: the
+    worker's engine validates the contents."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError,
+            NotImplementedError, ValueError, zlib.error):
+        return False
+    return any(_OMR_SCAN.match(name) for name in names) and any(_OMR_FORM.match(name) for name in names)
+
+
+def _sniff_zip(path: Path, accept_omr: bool) -> tuple[str, str] | None:
+    """Media of an upload with ZIP magic: a Word document, a form-OMR bundle, or None."""
+    if sniff_docx(path):
+        return "document", DOCX_MEDIA_TYPE
+    if accept_omr and sniff_omr_bundle(path):
+        return OMR_MEDIA
+    return None
+
+
 class _TextSniffer:
     """Incremental check that a streamed file is UTF-8 text without NUL bytes.
 
@@ -535,14 +566,16 @@ def _too_large(message: str | None = None) -> Exception:
 
 async def receive_upload(
     request: Request, session: Session, organization_id: str, *, accept_text: bool = False,
+    accept_omr: bool = False,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Stream the multipart ``file`` part into org storage as one unattached upload.
 
     Returns ``({upload_id, sha256, size}, form_fields)``; the other multipart parts
     are returned as bounded text fields for routes that take form parameters.
     ``accept_text`` admits UTF-8 text (postprocess-only jobs) besides audio and
-    document media, capped at :data:`MAX_TEXT_UPLOAD_BYTES` while streaming; routes
-    that only process media leave it off.
+    document media, capped at :data:`MAX_TEXT_UPLOAD_BYTES` while streaming;
+    ``accept_omr`` admits form-OMR bundle zips (family ``omr``). Routes that only
+    process media leave both off.
     """
     ctype, params = parse_options_header(request.headers.get("content-type", ""))
     boundary = params.get(b"boundary")
@@ -575,8 +608,8 @@ async def receive_upload(
         if field.size == 0:
             raise api_error(422, "empty_upload", "the uploaded file is empty")
         media = sniff_media(field.head)
-        if media is None and field.head.startswith(_ZIP_MAGIC) and await run_in_threadpool(sniff_docx, staged):
-            media = ("document", DOCX_MEDIA_TYPE)
+        if media is None and field.head.startswith(_ZIP_MAGIC):
+            media = await run_in_threadpool(_sniff_zip, staged, accept_omr)
         if media is None and field.text is not None and field.text.finish():
             media = _TEXT_TYPE
         if media is None:
@@ -628,7 +661,7 @@ async def create_upload(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Stream multipart field ``file`` to staging, hash it, sniff its media family, promote."""
-    stored, _ = await receive_upload(request, session, principal.organization_id, accept_text=True)
+    stored, _ = await receive_upload(request, session, principal.organization_id, accept_text=True, accept_omr=True)
     return stored
 
 
@@ -707,7 +740,7 @@ async def upload_with_link(
 ) -> dict[str, Any]:
     """Spend an upload link: same multipart ``file`` contract as ``POST /v1/uploads``."""
     organization_id = _consume_upload_link(session, upload_token)
-    stored, _ = await receive_upload(request, session, organization_id, accept_text=True)
+    stored, _ = await receive_upload(request, session, organization_id, accept_text=True, accept_omr=True)
     return stored
 
 
@@ -720,7 +753,10 @@ def _candidate_stage(candidate: Candidate, kind: str, settings: OrganizationSett
         registered = next((ep for ep in settings.endpoints if ep.id == endpoint_id), None)
         endpoint = registered or Endpoint(id=endpoint_id, kind=EndpointKind.CLOUD_ASR, model=candidate.model)
         return Stage(name="asr", kind="asr", endpoint=endpoint)
-    return Stage(name="asr" if kind == "audio" else "ocr", kind="asr" if kind == "audio" else "ocr")
+    if kind == "audio":
+        return Stage(name="asr", kind="asr")
+    # Form OMR is in-process image work like OCR; the stage kind only matters for endpoints.
+    return Stage(name="omr" if kind == "omr" else "ocr", kind="ocr")
 
 
 def _resolve_candidates(req: JobRequest, options: dict[str, Any], settings: OrganizationSettings,

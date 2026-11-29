@@ -42,7 +42,7 @@ class JobEvent(BaseModel):
 
     type: JobEventType
     job_id: int = Field(ge=1)
-    kind: Literal["audio", "document", "text"]
+    kind: Literal["audio", "document", "text", "omr"]
     status: TerminalStatus
     error_code: Optional[str] = Field(default=None, pattern=ERROR_CODE_PATTERN)
     finished_at: datetime

@@ -17,7 +17,7 @@ From a checkout of the repository:
 
 ```bash
 brew install tesseract        # page orientation detection for document OCR (ships the osd traineddata)
-uv sync --all-packages --extra apple --extra documents
+uv sync --all-packages --extra apple --extra documents --extra omr
 ```
 
 Document OCR needs `tesseract` with its `osd` traineddata for every OCR engine, Apple Vision included: each page is turned upright before conversion (see [CLI: page orientation](../guide/cli.md#page-orientation)). Without it, document jobs with OCR fail on this worker with `unsupported_capability` and `prepare` fails its document check. `resona-worker install` puts the directory of `tesseract` (like that of `ffmpeg`) on the service `PATH`.
@@ -30,7 +30,7 @@ uv run hf download docling-project/docling-layout-heron
 uv run hf download docling-project/docling-models --revision v2.3.0
 ```
 
-Speaker diarization (`resona transcribe --diarize`) is optional. Add `--extra diarize` to the `uv sync` above and fetch its pinned weights; `prepare` then runs a two-speaker check and records the diarizer in the capabilities manifest, and only then does the worker take diarized jobs. Without the extra those jobs stay pending with `no_capable_worker`. Pass `--extras apple,documents,diarize` to `resona-worker update` to keep it across updates.
+Speaker diarization (`resona transcribe --diarize`) is optional. Add `--extra diarize` to the `uv sync` above and fetch its pinned weights; `prepare` then runs a two-speaker check and records the diarizer in the capabilities manifest, and only then does the worker take diarized jobs. Without the extra those jobs stay pending with `no_capable_worker`. Pass `--extras apple,documents,omr,diarize` to `resona-worker update` to keep it across updates.
 
 ```bash
 uv run hf download nvidia/Nemotron-3-Diarization config.json processor_config.json model.safetensors

@@ -85,7 +85,7 @@ def result_metadata(source: str, result: JobResult, *, job_id: Optional[int],
                     private: bool, execution_profile: Optional[str],
                     postprocess_profile: Optional[str]) -> dict[str, Any]:
     """Frontmatter for the Markdown file (``source``: the input's name), taken from the result's provenance."""
-    primary = next((s for s in result.provenance.stages if s.stage in ("asr", "layout", "ocr")), None)
+    primary = next((s for s in result.provenance.stages if s.stage in ("asr", "layout", "ocr", "omr")), None)
     return {
         "source": source,
         "kind": result.kind,

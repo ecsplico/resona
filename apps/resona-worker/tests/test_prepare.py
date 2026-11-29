@@ -351,3 +351,29 @@ def test_document_only_profile_skips_the_diarizer(prepare_executor: Path, diariz
     )
 
     assert manifest.diarizer is None
+
+
+def test_omr_candidate_is_prepared_with_the_generated_form_through_the_real_executor() -> None:
+    omr = Candidate(engine="omr", model="opencv", accelerator="cpu")
+    settings = OrganizationSettings(execution_profiles={"cpu-private": ExecutionProfile(omr=[omr])})
+
+    manifest = prepare(settings, "cpu-private", model_pins={})
+
+    [tested] = manifest.tested
+    assert (tested.kind, tested.candidate, tested.weights) == ("omr", omr, [])
+    assert tested.stage_accelerators == {"omr:omr": "cpu"}
+
+
+def test_omr_result_that_misreads_the_marked_field_fails_prepare() -> None:
+    from resona_job_core import JobResult
+
+    from resona_worker.omr_fixture import FIELDS, MARKED_FIELD
+
+    def result(marked_state: str) -> JobResult:
+        fields = {f"item_{n}": {"form": "prepare-synthetic", "state": "blank"} for n in range(1, FIELDS + 1)}
+        fields[MARKED_FIELD] = {"form": "prepare-synthetic", "state": marked_state, "value": 2}
+        return JobResult(kind="omr", raw_text="", markdown="", structured={"omr": {"fields": fields}},
+                         provenance={})
+
+    assert prepare_module._omr_marks_read(result("ok"))
+    assert not prepare_module._omr_marks_read(result("weak"))

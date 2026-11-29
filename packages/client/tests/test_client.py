@@ -13,6 +13,7 @@ import respx
 from resona_client.client import (
     AudioOptions,
     DocumentOptions,
+    OmrOptions,
     JobNotReady,
     JobRef,
     JobTimeout,
@@ -259,6 +260,20 @@ def test_submit_job_sends_typed_options(audio_file, client):
     assert doc_body["kind"] == "document"
     assert doc_body["execution_profile"] == "mac-private"
     assert doc_body["options"] == {"ocr": "force", "page_start": 2, "page_end": 3}
+
+
+def test_submit_job_sends_omr_options(audio_file, client):
+    with respx.mock as mock:
+        respx.post(f"{BASE}/v1/uploads").mock(return_value=httpx.Response(201, json=UPLOAD_JSON))
+        respx.post(f"{BASE}/v1/jobs").mock(
+            return_value=httpx.Response(202, json={"job_id": 1, "status": "pending"}))
+        client.submit_job(audio_file, kind="omr", options=OmrOptions(pen="blue", forms=["fbb"]))
+        body = json.loads(mock.calls[1].request.content)
+        with pytest.raises(ValueError):
+            client.submit_job(audio_file, kind="omr", options=DocumentOptions(ocr="force"))
+    assert body["kind"] == "omr"
+    assert body["options"]["pen"] == "blue"
+    assert body["options"]["forms"] == ["fbb"]
 
 
 def test_submit_job_sends_diarize_only_when_set_explicitly(audio_file, client):

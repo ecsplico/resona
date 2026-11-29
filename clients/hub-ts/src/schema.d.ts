@@ -597,6 +597,8 @@ export interface components {
             diarize: boolean;
             /** Document */
             document?: components["schemas"]["Candidate"][];
+            /** Omr */
+            omr?: components["schemas"]["Candidate"][];
         };
         "ExecutionProfile-Output": {
             [key: string]: unknown;
@@ -653,13 +655,17 @@ export interface components {
          *     ``text`` results (postprocess-only jobs) carry the uploaded text in ``raw_text``,
          *     the profile output in ``markdown`` and the input again in ``raw_markdown`` when
          *     the profile changed it; they have no segments or pages.
+         *
+         *     ``omr`` results (scanned paper forms) carry the marks as ``structured["omr"]``, an
+         *     ``omr-result/v1`` document (:class:`resona_job_core.omr.OmrResult`); ``markdown`` and
+         *     ``raw_text`` hold a field | value | p | state table.
          */
         JobResult: {
             /**
              * Kind
              * @enum {string}
              */
-            kind: "audio" | "document" | "text";
+            kind: "audio" | "document" | "text" | "omr";
             /** Language */
             language?: string | null;
             /** Markdown */
@@ -716,7 +722,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "audio" | "document" | "text";
+            kind: "audio" | "document" | "text" | "omr";
             /** Private */
             private: boolean;
             /** Queue Reason */
@@ -790,7 +796,7 @@ export interface components {
          */
         MarkdownChunk: {
             /** Kind */
-            kind: ("audio" | "document" | "text") | null;
+            kind: ("audio" | "document" | "text" | "omr") | null;
             /** Language */
             language: string | null;
             /** Next Offset */
@@ -1179,7 +1185,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "asr" | "diarize" | "ocr" | "layout" | "llm";
+            stage: "asr" | "diarize" | "ocr" | "layout" | "llm" | "omr";
         };
         /**
          * TranscriptionResponse

@@ -1,4 +1,4 @@
-"""Real ``prepare --profile mac-private`` on Apple Silicon: MLX Whisper on Metal, Docling + ocrmac.
+"""Real ``prepare --profile mac-private`` on Apple Silicon: MLX Whisper on Metal, Docling + ocrmac, form OMR.
 
 Nothing is mocked: weights are the packaged release pins, which must already be in the
 local HuggingFace cache (``offline``); the synthetic
@@ -28,7 +28,7 @@ def test_mac_private_prepares_mlx_whisper_and_ocrmac_on_metal() -> None:
 
     manifest = prepare(default_settings(), "mac-private", offline=True)
 
-    audio, document = manifest.tested
+    audio, document, omr = manifest.tested
     assert (audio.candidate.engine, audio.stage_accelerators) == ("mlx-whisper", {"asr:mlx-whisper": "metal"})
     assert [(w.repo, w.revision) for w in audio.weights] == [
         ("mlx-community/whisper-large-v3-mlx", pins["mlx-community/whisper-large-v3-mlx"])
@@ -39,3 +39,6 @@ def test_mac_private_prepares_mlx_whisper_and_ocrmac_on_metal() -> None:
     assert document.stage_accelerators["ocr:ocrmac"] == "auto"
     layout, table = "docling-project/docling-layout-heron", "docling-project/docling-models"
     assert {(w.repo, w.revision) for w in document.weights} == {(layout, pins[layout]), (table, pins[table])}
+    assert (omr.kind, omr.candidate.engine, omr.stage_accelerators, omr.weights) == (
+        "omr", "omr", {"omr:omr": "cpu"}, []
+    )

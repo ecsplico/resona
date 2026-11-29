@@ -34,7 +34,7 @@ class PreparedCapability(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["audio", "document"]
+    kind: Literal["audio", "document", "omr"]
     candidate: Candidate
     weights: list[WeightRecord] = Field(default_factory=list)
     seconds: float

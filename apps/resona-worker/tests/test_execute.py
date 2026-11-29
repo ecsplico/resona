@@ -520,3 +520,47 @@ def test_device_peak_is_recorded_on_device_stages_only() -> None:
 
     assert [s.peak_accelerator_bytes for s in stages] == [3 * 2**30, None]
     assert execute._with_stage_peaks(result, None) == result
+
+
+OMR = {"engine": "omr", "model": "opencv", "accelerator": "cpu"}
+
+
+def _omr_run(tmp_path: Path, input_bytes: bytes, *, candidate: dict = OMR, options: dict | None = None) -> int:
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps({"kind": "omr", "language": "de", "candidate": candidate,
+                                    "options": options or {}}), encoding="utf-8")
+    source = tmp_path / "input.zip"
+    source.write_bytes(input_bytes)
+    return main(["--snapshot", str(snapshot), "--input", str(source), "--out", str(tmp_path / "out.json")])
+
+
+def test_omr_job_reads_the_marked_field_of_the_synthetic_bundle(tmp_path: Path) -> None:
+    from resona_worker.omr_fixture import FIELDS, MARKED_FIELD, MARKED_VALUE, omr_bundle
+
+    code = _omr_run(tmp_path, omr_bundle(), options={"pen": "auto"})
+
+    assert code == ExitCode.OK
+    result = JobResult.model_validate_json((tmp_path / "out.json").read_bytes())
+    assert result.kind == "omr"
+    fields = result.structured["omr"]["fields"]
+    assert len(fields) == FIELDS
+    assert (fields[MARKED_FIELD]["state"], fields[MARKED_FIELD]["value"]) == ("ok", MARKED_VALUE)
+    assert {f["state"] for name, f in fields.items() if name != MARKED_FIELD} == {"blank"}
+    assert [(s.stage, s.accelerator) for s in result.provenance.stages] == [("omr", "cpu")]
+
+
+def test_omr_bundle_that_is_not_a_zip_is_unsupported_input(tmp_path: Path) -> None:
+    assert _omr_run(tmp_path, b"%PDF-1.7 not a bundle") == ExitCode.UNSUPPORTED_INPUT
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_omr_with_invalid_options_is_an_invalid_snapshot(tmp_path: Path) -> None:
+    assert _omr_run(tmp_path, b"PK", options={"dpi": 50}) == ExitCode.INVALID_SNAPSHOT
+
+
+def test_omr_job_for_another_engine_is_an_unsupported_capability(tmp_path: Path) -> None:
+    assert _omr_run(tmp_path, b"PK", candidate={**OMR, "engine": "docling"}) == ExitCode.UNSUPPORTED_CAPABILITY
+
+
+def test_omr_job_with_an_option_unknown_to_this_release_exits_before_reading(tmp_path: Path) -> None:
+    assert _omr_run(tmp_path, b"PK", options={"future_option": 1}) == ExitCode.UNKNOWN_OPTIONS

@@ -30,13 +30,13 @@ docker run --rm --gpus all --entrypoint python <image> -c \
 ```bash
 docker build -f apps/resona-worker/Dockerfile \
   --build-arg BASE_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04 \
-  --build-arg "WORKER_EXTRAS=--extra cuda --extra documents --extra diarize" \
+  --build-arg "WORKER_EXTRAS=--extra cuda --extra documents --extra omr --extra diarize" \
   --build-arg RESONA_RELEASE_ID=<release> \
   -t resona-worker:<release>-cuda .
 docker image inspect --format '{{.Id}}' resona-worker:<release>-cuda    # sha256:… digest
 ```
 
-Without `--extra cuda` (the default `WORKER_EXTRAS="--extra audio-cpu --extra documents"`) the same Dockerfile builds the CPU image: it installs the torch/torchvision versions from `uv.lock` as CPU wheels from `https://download.pytorch.org/whl/cpu` (`TORCH_CPU_INDEX` build arg) and no `nvidia-*`, `cuda-*` or `triton` packages. `uv.lock` itself pins the cu130 wheels on Linux; `apps/resona-worker/docker/sync.sh` swaps them only in the CPU image.
+Without `--extra cuda` (the default `WORKER_EXTRAS="--extra audio-cpu --extra documents --extra omr --extra cloud"`) the same Dockerfile builds the CPU image: it installs the torch/torchvision versions from `uv.lock` as CPU wheels from `https://download.pytorch.org/whl/cpu` (`TORCH_CPU_INDEX` build arg) and no `nvidia-*`, `cuda-*` or `triton` packages. `uv.lock` itself pins the cu130 wheels on Linux; `apps/resona-worker/docker/sync.sh` swaps them only in the CPU image.
 
 Use the image by digest only (`resona-worker@sha256:…` locally, or the released `ghcr.io/…@sha256:…`). Never use `:latest` or `:cuda`.
 

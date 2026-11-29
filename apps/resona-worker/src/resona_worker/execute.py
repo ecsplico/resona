@@ -643,6 +643,30 @@ def _run_document(snapshot: dict[str, Any], candidate: Candidate, input_path: Pa
     return result.model_copy(update={"provenance": _resolved_stage_revisions(result.provenance)})
 
 
+def _run_omr(snapshot: dict[str, Any], candidate: Candidate, input_path: Path) -> JobResult:
+    """Form OMR: the input is the job's zip bundle (scan + form descriptions with reference pages)."""
+    if candidate.engine != "omr":
+        raise ExecutionFailure(ExitCode.UNSUPPORTED_CAPABILITY, "engine not available on this worker")
+    try:
+        from resona_engine_omr import InvalidOmrBundle, convert_omr
+        from resona_job_core.options import OmrOptions
+    except ImportError:
+        raise ExecutionFailure(ExitCode.UNSUPPORTED_CAPABILITY, "omr engine not installed") from None
+    try:
+        options = OmrOptions.model_validate(snapshot.get("options") or {})
+    except ValidationError:
+        raise ExecutionFailure(ExitCode.INVALID_SNAPSHOT, "invalid omr options") from None
+    _require_accelerator(candidate)
+    try:
+        return convert_omr(input_path, options=options)
+    except InvalidOmrBundle:
+        raise ExecutionFailure(ExitCode.UNSUPPORTED_INPUT, "omr bundle invalid") from None
+    except Exception as exc:
+        if _is_out_of_memory(exc):
+            raise ExecutionFailure(ExitCode.OUT_OF_MEMORY) from None
+        raise ExecutionFailure(ExitCode.ENGINE_ERROR, "omr failed") from None
+
+
 def _resolved_stage_revisions(provenance: Provenance) -> Provenance:
     """Replace branch/tag revisions of HuggingFace-hosted stage models by the loaded snapshot hash."""
     stages = []
@@ -694,13 +718,15 @@ def run(snapshot_path: Path, input_path: Path, out_path: Path, metrics_path: Pat
     snapshot, candidate = _load_snapshot(snapshot_path)
     kind = snapshot["kind"]
     options = snapshot.get("options")
-    if kind in ("audio", "document") and isinstance(options, dict) and required_features(kind, options) - known_features():
+    if kind in ("audio", "document", "omr") and isinstance(options, dict) and required_features(kind, options) - known_features():
         raise ExecutionFailure(ExitCode.UNKNOWN_OPTIONS, "options unknown to this release")
     if kind == "audio":
         runner = _run_cloud_audio if candidate.accelerator == "external" else _run_audio
         result = runner(snapshot, candidate, input_path)
     elif kind == "document":
         result = _run_document(snapshot, candidate, input_path)
+    elif kind == "omr":
+        result = _run_omr(snapshot, candidate, input_path)
     else:
         raise ExecutionFailure(ExitCode.INVALID_SNAPSHOT, "unknown kind")
     peak = peak_accelerator_bytes()

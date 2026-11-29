@@ -36,8 +36,8 @@ openai-whisper = ["setuptools<81", "wheel"]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
-# Shared hub test helpers (not collected: no test_ prefix).
-pythonpath = ["packages/api/tests/_support"]
+# Shared test helpers (not collected: no test_ prefix): hub fixtures, synthetic OMR forms.
+pythonpath = ["packages/api/tests/_support", "packages/engine-omr/tests/_support"]
 # The uv workspace only: apps/resona-pwa (incl. its worker) and clients/ have their own toolchains.
 testpaths = ["packages", "apps/resona-cli", "apps/resona-worker", "apps/resona-mcp", "release", "profiles", "scripts"]
 

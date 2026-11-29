@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "SurveyJsOmrBox": {
+      "additionalProperties": false,
+      "description": "``text``/``comment``: the writing area; recognition reports only whether it is filled.",
+      "properties": {
+        "box": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            }
+          ],
+          "title": "Box",
+          "type": "array"
+        },
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "page",
+        "box"
+      ],
+      "title": "SurveyJsOmrBox",
+      "type": "object"
+    },
+    "SurveyJsOmrCells": {
+      "additionalProperties": false,
+      "description": "``radiogroup``, ``rating``, ``boolean``, ``checkbox``: one box per choice value (as string).",
+      "properties": {
+        "cells": {
+          "additionalProperties": {
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "minProperties": 1,
+          "title": "Cells",
+          "type": "object"
+        },
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "page",
+        "cells"
+      ],
+      "title": "SurveyJsOmrCells",
+      "type": "object"
+    },
+    "SurveyJsOmrMatrix": {
+      "additionalProperties": false,
+      "description": "``matrix`` (one choice per row): boxes per row value, then per column value.",
+      "properties": {
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "rows": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SurveyJsOmrRow"
+          },
+          "minProperties": 1,
+          "title": "Rows",
+          "type": "object"
+        }
+      },
+      "required": [
+        "page",
+        "rows"
+      ],
+      "title": "SurveyJsOmrMatrix",
+      "type": "object"
+    },
+    "SurveyJsOmrRow": {
+      "additionalProperties": false,
+      "description": "One matrix row; ``page`` overrides the question's page (matrices spanning two pages).",
+      "properties": {
+        "cells": {
+          "additionalProperties": {
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "minProperties": 1,
+          "title": "Cells",
+          "type": "object"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "title": "SurveyJsOmrRow",
+      "type": "object"
+    }
+  },
+  "$id": "surveyjs-omr.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/SurveyJsOmrCells"
+    },
+    {
+      "$ref": "#/$defs/SurveyJsOmrMatrix"
+    },
+    {
+      "$ref": "#/$defs/SurveyJsOmrBox"
+    }
+  ],
+  "description": "The ``omr`` property of one SurveyJS question; the shape follows the question type.",
+  "title": "SurveyJsOmr"
+}
