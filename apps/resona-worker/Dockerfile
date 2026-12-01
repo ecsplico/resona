@@ -39,6 +39,7 @@ COPY packages/engine-server/ ./packages/engine-server/
 COPY packages/engine-faster-whisper/ ./packages/engine-faster-whisper/
 COPY packages/engine-whisper/ ./packages/engine-whisper/
 COPY packages/engine-docling/ ./packages/engine-docling/
+COPY packages/engine-omr/ ./packages/engine-omr/
 COPY packages/diarize/ ./packages/diarize/
 COPY packages/cloud-stt/ ./packages/cloud-stt/
 
