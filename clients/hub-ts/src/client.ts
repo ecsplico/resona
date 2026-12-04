@@ -41,7 +41,7 @@ export interface ListenPrerecordedParams {
   signal?: AbortSignal;
 }
 
-export type JobKind = "audio" | "document" | "text";
+export type JobKind = "audio" | "document" | "text" | "omr";
 
 /**
  * Text around the spot a job's result is inserted at (each part at most 4000 characters,
@@ -71,7 +71,7 @@ export interface JobRequest {
   instructions?: string;
   /** Text around the insertion point; needs a profile with an llm/extract step (else 422 `invalid_context`). */
   context?: JobContext;
-  /** `AudioOptions`, `DocumentOptions` or none for text jobs. */
+  /** `AudioOptions`, `DocumentOptions`, `OmrOptions` or none for text jobs. */
   options?: Record<string, unknown>;
   /** Default `true` on the hub. */
   private?: boolean;

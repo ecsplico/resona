@@ -378,7 +378,7 @@ class Supervisor:
 
     def _run_job(self, job: ClaimedJob, keeper: LeaseKeeper, job_dir: Path) -> None:
         snapshot = job.execution_snapshot
-        if snapshot.get("kind") != job.kind or job.kind not in ("audio", "document", "text"):
+        if snapshot.get("kind") != job.kind or job.kind not in ("audio", "document", "text", "omr"):
             raise JobFailure("invalid_snapshot", retryable=False)
         candidate = None if job.kind == "text" else _candidate_of(snapshot)
         policy_block = snapshot.get("policy") or {}
@@ -402,6 +402,9 @@ class Supervisor:
         if job.kind == "document":
             # Docling selects its backend by file suffix; inputs only ever get generated names.
             input_path = input_path.rename(job_dir / f"input{_document_suffix(input_path)}")
+        elif job.kind == "omr":
+            # The engine reads the zip bundle by content; the name only keeps job dirs readable.
+            input_path = input_path.rename(job_dir / "input.zip")
         profile_dict = self._fetch_postprocess(job, snapshot, keeper)
 
         if candidate is None:

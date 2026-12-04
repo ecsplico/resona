@@ -26,13 +26,10 @@ import typer
 from pydantic import ValidationError
 from resona_job_core import (
     Candidate,
-    Endpoint,
-    EndpointKind,
     JobResult,
     OrganizationSettings,
     PolicyDenied,
     Provenance,
-    Stage,
     check_policy,
     default_settings,
 )
@@ -41,8 +38,6 @@ from . import settings_cache
 from .hub import fail, hub_identity
 
 _PROFILES_DIR = Path.home() / ".resona" / "profiles"
-# Engines that call a provider API; local mode treats them as cloud egress, like the hub.
-_CLOUD_ASR_ENGINES = frozenset({"deepgram", "openai", "elevenlabs"})
 _EXIT_MESSAGES = {
     2: "unsupported_input: the file could not be read or converted",
     3: "engine_error: the engine failed",
@@ -101,16 +96,9 @@ def load_local_settings(cache_dir: Optional[Path] = None) -> LocalSettings:
 def _installed(candidate: Candidate, kind: str) -> bool:
     if kind == "document":
         return candidate.engine == "docling" and importlib.util.find_spec("resona_engine_docling") is not None
+    if kind == "omr":
+        return candidate.engine == "omr" and importlib.util.find_spec("resona_engine_omr") is not None
     return any(ep.name == candidate.engine for ep in entry_points(group="resona.engines"))
-
-
-def _candidate_stage(candidate: Candidate, kind: str, settings: OrganizationSettings) -> Stage:
-    if kind == "audio" and candidate.engine in _CLOUD_ASR_ENGINES:
-        endpoint_id = f"cloud-asr:{candidate.engine}"
-        registered = next((ep for ep in settings.endpoints if ep.id == endpoint_id), None)
-        endpoint = registered or Endpoint(id=endpoint_id, kind=EndpointKind.CLOUD_ASR, model=candidate.model)
-        return Stage(name="asr", kind="asr", endpoint=endpoint)
-    return Stage(name="asr" if kind == "audio" else "ocr", kind="asr" if kind == "audio" else "ocr")
 
 
 def plan_local(
@@ -221,7 +209,7 @@ def _local_candidates(
         candidates = [c for c in candidates if c.ocr_engine == ocr_engine]
         if not candidates:
             raise LocalRunError("invalid_options: ocr_engine is not available in this execution profile")
-    check_policy(policy, [_candidate_stage(c, kind, settings) for c in candidates])
+    check_policy(policy, [settings.candidate_stage(c, kind) for c in candidates])
 
     runnable = [c for c in candidates if _installed(c, kind)]
     if not runnable:

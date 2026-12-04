@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .options import AudioOptions, DocumentOptions, TextOptions
+from .options import AudioOptions, DocumentOptions, OmrOptions, TextOptions
 
 INSTRUCTIONS = "instructions"
 """The job's postprocess profile carries user instructions for its LLM steps."""
@@ -32,6 +32,7 @@ _OPTION_MODELS: dict[str, type[BaseModel]] = {
     "audio": AudioOptions,
     "document": DocumentOptions,
     "text": TextOptions,
+    "omr": OmrOptions,
 }
 
 

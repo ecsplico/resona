@@ -506,3 +506,15 @@ def test_executor_snapshot_without_profile_has_no_initial_prompt(build_superviso
 
     ((_, _, _, body),) = hub.paths("/result")
     assert json.loads(JobResult.model_validate_json(body).raw_text)["initial_prompt"] == []
+
+
+def test_omr_input_reaches_the_executor_as_a_zip(build_supervisor, fakes) -> None:
+    omr = Candidate(engine="omr", model="opencv", accelerator="cpu")
+    hub = fakes.FakeHub(omr, kind="omr", job_input=b"PK\x03\x04\x14\x00synthetic omr bundle")
+    supervisor = build_supervisor(hub, capabilities=(omr,))
+
+    supervisor.run(once=True)
+
+    ((_, _, _, body),) = hub.paths("/result")
+    result = JobResult.model_validate_json(body)
+    assert (result.kind, result.raw_text) == ("omr", "suffix=.zip")

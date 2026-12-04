@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
-from .policy import CLOUD_ASR_ENGINES, Endpoint, ExecutionPolicy
+from .policy import CLOUD_ASR_ENGINES, Endpoint, EndpointKind, ExecutionPolicy, Stage, cloud_asr_endpoint_id
 
 # ``external``: the engine runs at a cloud provider the worker calls (cloud ASR).
 Accelerator = Literal["metal", "cuda", "cpu", "external"]
@@ -20,7 +20,8 @@ Platform = Literal["mac-metal", "linux-cuda", "cpu", "cloud"]
 PLATFORMS: tuple[str, ...] = ("mac-metal", "linux-cuda", "cpu", "cloud")
 PLATFORM_OF_ACCELERATOR: dict[str, str] = {"metal": "mac-metal", "cuda": "linux-cuda", "cpu": "cpu", "external": "cloud"}
 # ``text`` jobs run only a postprocess profile on uploaded text: no engine, no candidates.
-JobKind = Literal["audio", "document", "text"]
+# ``omr`` jobs read marks from scanned paper forms (job-core ``omr.py`` contracts).
+JobKind = Literal["audio", "document", "text", "omr"]
 
 TEXT_EXECUTION_PROFILE = "-"
 """``execution_profile`` recorded for text jobs, which run no execution profile.
@@ -67,22 +68,28 @@ class ExecutionProfile(BaseModel):
 
     audio: list[Candidate] = Field(default_factory=list)
     document: list[Candidate] = Field(default_factory=list)
+    omr: list[Candidate] = Field(default_factory=list)
     # Default for production audio jobs on this profile that do not set ``diarize``
     # themselves; a job's explicit ``diarize`` (true or false) always wins.
     diarize: bool = False
 
     @model_serializer(mode="wrap")
-    def _omit_default_diarize(self, handler: SerializerFunctionWrapHandler) -> dict:
-        # Left out while false, so settings documents stay readable by releases predating it
-        # (worker ``prepare --settings-file``, CLI settings cache: ``extra="forbid"``).
+    def _omit_defaults(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # ``diarize`` false and an empty ``omr`` are left out, so settings documents stay
+        # readable by releases predating them (worker ``prepare --settings-file``, CLI
+        # settings cache: ``extra="forbid"``).
         dumped = handler(self)
         if dumped.get("diarize") is False:
             del dumped["diarize"]
+        if dumped.get("omr") == []:
+            del dumped["omr"]
         return dumped
 
     def candidates(self, kind: JobKind) -> list[Candidate]:
         if kind == "text":
             return []
+        if kind == "omr":
+            return self.omr
         return self.audio if kind == "audio" else self.document
 
 
@@ -178,6 +185,21 @@ class OrganizationSettings(BaseModel):
             endpoints=tuple(self.endpoints),
         )
 
+    def candidate_stage(self, candidate: Candidate, kind: str) -> Stage:
+        """The processing stage a ``kind`` job on ``candidate`` implies, for :func:`check_policy`.
+
+        Cloud ASR providers are egress endpoints (the registered one, else a stand-in under
+        its endpoint id); everything else runs in-process. Form OMR is image work like OCR:
+        its stage kind only matters for endpoints."""
+        if kind == "audio":
+            endpoint_id = cloud_asr_endpoint_id(candidate.engine)
+            if endpoint_id is None:
+                return Stage(name="asr", kind="asr")
+            registered = next((ep for ep in self.endpoints if ep.id == endpoint_id), None)
+            endpoint = registered or Endpoint(id=endpoint_id, kind=EndpointKind.CLOUD_ASR, model=candidate.model)
+            return Stage(name="asr", kind="asr", endpoint=endpoint)
+        return Stage(name="omr" if kind == "omr" else "ocr", kind="ocr")
+
 
 _MAC_AUDIO = Candidate(engine="mlx-whisper", model="mlx-community/whisper-large-v3-mlx", accelerator="metal")
 _MAC_DOC = Candidate(engine="docling", model="docling-standard", accelerator="metal", ocr_engine="ocrmac")
@@ -185,15 +207,19 @@ _CUDA_AUDIO = Candidate(engine="whisper", model="large-v3", accelerator="cuda")
 _CUDA_DOC = Candidate(engine="docling", model="docling-standard", accelerator="cuda", ocr_engine="rapidocr")
 _CPU_AUDIO = Candidate(engine="faster-whisper", model="Systran/faster-whisper-large-v3", accelerator="cpu")
 _CPU_DOC = Candidate(engine="docling", model="docling-standard", accelerator="cpu", ocr_engine="rapidocr")
+# Form OMR is classical image processing (OpenCV), no weights: CPU everywhere, no revision.
+_CPU_OMR = Candidate(engine="omr", model="opencv", accelerator="cpu")
 
 
 def default_settings() -> OrganizationSettings:
     """Seed settings for a new organization (revision 1)."""
     return OrganizationSettings(
         execution_profiles={
-            "private-auto": ExecutionProfile(audio=[_MAC_AUDIO, _CUDA_AUDIO], document=[_MAC_DOC, _CUDA_DOC]),
-            "mac-private": ExecutionProfile(audio=[_MAC_AUDIO], document=[_MAC_DOC]),
-            "linux-cuda": ExecutionProfile(audio=[_CUDA_AUDIO], document=[_CUDA_DOC]),
-            "cpu-private": ExecutionProfile(audio=[_CPU_AUDIO], document=[_CPU_DOC]),
+            "private-auto": ExecutionProfile(
+                audio=[_MAC_AUDIO, _CUDA_AUDIO], document=[_MAC_DOC, _CUDA_DOC], omr=[_CPU_OMR],
+            ),
+            "mac-private": ExecutionProfile(audio=[_MAC_AUDIO], document=[_MAC_DOC], omr=[_CPU_OMR]),
+            "linux-cuda": ExecutionProfile(audio=[_CUDA_AUDIO], document=[_CUDA_DOC], omr=[_CPU_OMR]),
+            "cpu-private": ExecutionProfile(audio=[_CPU_AUDIO], document=[_CPU_DOC], omr=[_CPU_OMR]),
         }
     )

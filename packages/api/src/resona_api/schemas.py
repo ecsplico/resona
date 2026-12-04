@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 from resona_job_core import Candidate, JobResult, OrganizationSettings
 from resona_job_core.results import Provenance, Segment
 
-JobKind = Literal["audio", "document", "text"]
+JobKind = Literal["audio", "document", "text", "omr"]
 JobStatusName = Literal["pending", "processing", "completed", "failed", "cancelled"]
 QueueReason = Literal["no_capable_worker", "release_not_approved", "worker_outdated", "waiting_capacity"]
 

@@ -1,0 +1,438 @@
+{
+  "$defs": {
+    "FieldResult": {
+      "additionalProperties": false,
+      "description": "One recognized field.\n\n``p``: probability per option key (:func:`option_key`); single choice adds\n:data:`BLANK_KEY` and sums to 1, ``multi`` holds independent p(marked) per option,\n``text`` holds :data:`FILLED_KEY`. ``ink``: measured ink share per key. ``value``:\nthe option value (single), the list of marked values (multi), null when not ``ok``\nor for ``text``. ``box``: the field's area on the reference page (union of its option\nboxes); ``scan_box`` the same in scan pixels, null when ``unaligned``. ``crop``:\nbase64 PNG of the scan area, only with ``OmrOptions.crops``.",
+      "properties": {
+        "box": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            }
+          ],
+          "title": "Box",
+          "type": "array"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Crop"
+        },
+        "form": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Form",
+          "type": "string"
+        },
+        "ink": {
+          "additionalProperties": {
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "default": {},
+          "title": "Ink",
+          "type": "object"
+        },
+        "p": {
+          "additionalProperties": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "default": {},
+          "title": "P",
+          "type": "object"
+        },
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
+        },
+        "scan_box": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scan Box"
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "weak",
+            "multiple",
+            "blank",
+            "unaligned"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "form",
+        "page",
+        "state",
+        "box"
+      ],
+      "title": "FieldResult",
+      "type": "object"
+    },
+    "FormCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "pages_found": {
+          "default": [],
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": "Pages Found",
+          "type": "array"
+        },
+        "pages_missing": {
+          "default": [],
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": "Pages Missing",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "FormCoverage",
+      "type": "object"
+    },
+    "PageAlignment": {
+      "additionalProperties": false,
+      "description": "Affine map from reference-page pixels to scan pixels (OpenCV 2x3 layout).",
+      "properties": {
+        "matrix": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            }
+          ],
+          "title": "Matrix",
+          "type": "array"
+        },
+        "residual_px": {
+          "minimum": 0.0,
+          "title": "Residual Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "matrix",
+        "residual_px"
+      ],
+      "title": "PageAlignment",
+      "type": "object"
+    },
+    "PageMatch": {
+      "additionalProperties": false,
+      "description": "Feature match of the scan page against its reference page.",
+      "properties": {
+        "inliers": {
+          "minimum": 0,
+          "title": "Inliers",
+          "type": "integer"
+        },
+        "ratio": {
+          "description": "Inliers of the best page over those of the runner-up.",
+          "minimum": 0.0,
+          "title": "Ratio",
+          "type": "number"
+        }
+      },
+      "required": [
+        "inliers",
+        "ratio"
+      ],
+      "title": "PageMatch",
+      "type": "object"
+    },
+    "PageQuality": {
+      "additionalProperties": false,
+      "properties": {
+        "ink_threshold": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Ink Threshold",
+          "type": "number"
+        },
+        "pen": {
+          "description": "Ink colour mask used on this page (``auto`` resolved).",
+          "enum": [
+            "blue",
+            "black",
+            "any"
+          ],
+          "title": "Pen",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pen",
+        "ink_threshold"
+      ],
+      "title": "PageQuality",
+      "type": "object"
+    },
+    "ResultPage": {
+      "additionalProperties": false,
+      "description": "One scan page; ``form``/``form_page``/``alignment`` are null when no reference page matched.",
+      "properties": {
+        "alignment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageAlignment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "form": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Form"
+        },
+        "form_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Form Page"
+        },
+        "match": {
+          "$ref": "#/$defs/PageMatch"
+        },
+        "quality": {
+          "$ref": "#/$defs/PageQuality"
+        },
+        "scan_page": {
+          "minimum": 1,
+          "title": "Scan Page",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scan_page",
+        "match",
+        "quality"
+      ],
+      "title": "ResultPage",
+      "type": "object"
+    }
+  },
+  "$id": "omr-result.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``omr-result/v1``: per-page matching, per-form coverage, per-field values and SurveyJS ``data``.\n\n``data``: per form id, only ``ok`` values, shaped as SurveyJS ``data`` (matrix rows\nnested under the matrix name; layout forms flat by field id).",
+  "properties": {
+    "data": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "default": {},
+      "title": "Data",
+      "type": "object"
+    },
+    "fields": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FieldResult"
+      },
+      "default": {},
+      "title": "Fields",
+      "type": "object"
+    },
+    "forms": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FormCoverage"
+      },
+      "title": "Forms",
+      "type": "array"
+    },
+    "pages": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ResultPage"
+      },
+      "title": "Pages",
+      "type": "array"
+    },
+    "schema": {
+      "const": "omr-result/v1",
+      "default": "omr-result/v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "warnings": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "title": "OmrResult",
+  "type": "object"
+}

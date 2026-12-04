@@ -8,7 +8,9 @@ Time is injected through ``clock.now`` like in ``test_retention``.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import zipfile
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -384,6 +386,11 @@ def test_contribute_validates_the_upload(http, bench_org, client_headers, wav_by
     client = client_headers(bench_org)
     assert post_item(http, client, b"").status_code == 422
     assert post_item(http, client, b"this is not media at all").status_code == 415
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("scan.pdf", "%PDF-1.4")
+        archive.writestr("forms/a/form.json", "{}")
+    assert post_item(http, client, bundle.getvalue()).status_code == 415  # form-OMR bundles are no bench items
     for form, code in (({"label": "x" * 121}, "invalid_label"), ({"language": "DE"}, "invalid_language")):
         resp = post_item(http, client, wav_bytes, **form)
         assert resp.status_code == 422 and error_code(resp) == code

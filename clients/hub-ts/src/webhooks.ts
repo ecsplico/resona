@@ -14,7 +14,7 @@ export const DEFAULT_TOLERANCE_SECONDS = 300;
 export interface JobEvent {
   type: "job.completed" | "job.failed" | "job.cancelled";
   job_id: number;
-  kind: "audio" | "document" | "text";
+  kind: "audio" | "document" | "text" | "omr";
   status: "completed" | "failed" | "cancelled";
   error_code: string | null;
   finished_at: string;

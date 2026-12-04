@@ -22,11 +22,11 @@ from typing import Any, Literal, Mapping, NoReturn, Optional, Union
 import httpx
 from pydantic import BaseModel, ValidationError
 from resona_job_core import JobResult
-from resona_job_core.options import AudioOptions, DocumentOptions, JobContext, TextOptions
+from resona_job_core.options import AudioOptions, DocumentOptions, JobContext, OmrOptions, TextOptions
 
 log = logging.getLogger(__name__)
 
-JobKind = Literal["audio", "document", "text"]
+JobKind = Literal["audio", "document", "text", "omr"]
 JobPurpose = Literal["production", "evaluation"]
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _POST_JOB_ATTEMPTS = 3
@@ -36,6 +36,7 @@ _OPTIONS_MODEL: dict[str, type[BaseModel]] = {
     "audio": AudioOptions,
     "document": DocumentOptions,
     "text": TextOptions,
+    "omr": OmrOptions,
 }
 
 
@@ -282,11 +283,11 @@ def _raise_for(
 
 def _checked_options(
     kind: str,
-    options: Union[AudioOptions, DocumentOptions, Mapping[str, Any], None],
+    options: Union[AudioOptions, DocumentOptions, OmrOptions, Mapping[str, Any], None],
 ) -> Optional[dict]:
     model = _OPTIONS_MODEL.get(kind)
     if model is None:
-        raise ValueError(f"unknown job kind {kind!r}; expected 'audio', 'document' or 'text'")
+        raise ValueError(f"unknown job kind {kind!r}; expected 'audio', 'document', 'text' or 'omr'")
     if options is None:
         return None
     if isinstance(options, BaseModel):
@@ -443,7 +444,7 @@ class ResonaClient:
         model: Optional[str] = None,
         profile: Optional[str] = None,
         instructions: Optional[str] = None,
-        options: Union[AudioOptions, DocumentOptions, Mapping[str, Any], None] = None,
+        options: Union[AudioOptions, DocumentOptions, OmrOptions, Mapping[str, Any], None] = None,
         private: bool = True,
         idempotency_key: Optional[str] = None,
         provenance: Optional[Mapping[str, Any]] = None,
@@ -497,7 +498,7 @@ class ResonaClient:
         model: Optional[str] = None,
         profile: Optional[str] = None,
         instructions: Optional[str] = None,
-        options: Union[AudioOptions, DocumentOptions, Mapping[str, Any], None] = None,
+        options: Union[AudioOptions, DocumentOptions, OmrOptions, Mapping[str, Any], None] = None,
         private: bool = True,
         idempotency_key: Optional[str] = None,
         provenance: Optional[Mapping[str, Any]] = None,

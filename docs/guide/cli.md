@@ -235,6 +235,47 @@ fixtures correctly in all four orientations (Mac, tesseract 5, 2026-11-10).
 
 ---
 
+## omr
+
+Read the marks of scanned paper forms (form OMR): checkboxes, single-choice rows and matrix cells.
+The scan and its form packages travel as one hub `omr` job (`--local` runs it on this machine
+with the engine `omr/opencv@cpu`; install `resona-cli[omr]`).
+
+```
+resona omr SCAN --form FORM [--form FORM ...] [OPTIONS]
+```
+
+`SCAN` is a PDF, a PNG, or a directory of PNG scan pages (natural name order: `p2.png` before
+`p10.png`). Each `--form` is a form package directory holding `form.json` (omr-layout/v1, or
+SurveyJS with `omr` extensions) and `pages/<n>.png` reference pages, or that `form.json` itself;
+the directory name is the form id. The CLI zips the scan and the packages in a temporary
+directory and submits that zip.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--form PATH` | (required) | Form package; repeat for more forms. Each scan page is matched to the form page it shows |
+| `--forms id,id` | every `--form` | Consider only these form ids |
+| `--pen auto\|blue\|black\|any` | `auto` | Ink colour counted as a mark; `auto` estimates it per page |
+| `--dpi N` | 200 | Render resolution of PDF scan pages (100–400) |
+| `--page-start N` / `--page-end N` | all | Inclusive, 1-based range of scan pages |
+| `--crops` | off | Attach each field's scan area as a PNG (review view) |
+| `--output-dir DIR` | next to the scan | Where `<stem>.omr.json` and `<stem>.omr.md` go |
+
+`--local`, `--json`, `--force`, `--no-wait`, `--timeout`, `--private`/`--allow-cloud`,
+`--execution-profile` and `--webhook` work as on [`transcribe`](#transcribe).
+
+Outputs: `<stem>.omr.json` is the whole job result; its `structured.omr` is an `omr-result/v1`
+document (`contract/omr/omr-result.v1.schema.json`) with one entry per field and a `state` of
+`ok`, `weak`, `multiple`, `blank` or `unaligned`. `<stem>.omr.md` is the field table
+(`| Form | Feld | Wert | p | Zustand |`).
+
+```bash
+resona omr scan.pdf --form forms/disyps3-fbb-ssv --local --output-dir out/
+resona omr ./scan-pages/ --form forms/parent --form forms/teacher --pen blue
+```
+
+---
+
 ## postprocess
 
 Run a postprocess profile on text without transcribing again: each input becomes a hub `text`

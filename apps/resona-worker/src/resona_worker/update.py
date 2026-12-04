@@ -48,10 +48,10 @@ CURRENT = "current"
 LOCKED_CONSTRAINTS = "locked-constraints.txt"
 # Optional dependency sets of the resona-worker wheel each native profile needs.
 PROFILE_EXTRAS = {
-    "mac-private": "apple,documents",
-    "private-auto": "apple,documents",
-    "cpu-private": "audio-cpu,documents",
-    "linux-cuda": "cuda,documents",
+    "mac-private": "apple,documents,omr",
+    "private-auto": "apple,documents,omr",
+    "cpu-private": "audio-cpu,documents,omr",
+    "linux-cuda": "cuda,documents,omr",
 }
 _CHUNK = 1024 * 1024
 
