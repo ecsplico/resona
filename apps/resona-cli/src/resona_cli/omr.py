@@ -11,6 +11,7 @@ Writes ``<stem>.omr.json`` (the whole job result) and ``<stem>.omr.md`` (the fie
 """
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import zipfile
@@ -20,8 +21,9 @@ from typing import Optional
 
 import typer
 from pydantic import ValidationError
-from resona_client.client import OmrOptions
-from resona_job_core.omr import FORM_ID_PATTERN
+from resona_job_core.omr import FORM_ID_PATTERN, MAX_FILES, MAX_TOTAL_BYTES
+from resona_job_core.omr_surveyjs import read_form
+from resona_job_core.options import OmrOptions
 
 from .hub import WEBHOOK_HELP, check_privacy_flags, fail
 from .media import MediaRequest, run_media
@@ -63,7 +65,9 @@ def scan_members(scan: Path) -> list[tuple[str, Path]]:
 def form_members(form: Path) -> tuple[str, list[tuple[str, Path]]]:
     """(form id, zip members) of one form package: ``form.json`` and every file under ``pages/``.
 
-    ``form`` is the package directory or its ``form.json``; the directory name is the form id."""
+    ``form`` is the package directory or its ``form.json``; the directory name is the form id.
+    The form description is validated here, so an error names the form and the offending
+    question or field before anything is uploaded (never form texts: they are licensed)."""
     directory = form.parent if form.is_file() and form.name == "form.json" else form
     if not (directory / "form.json").is_file():
         raise BundleError(f"{form} is not a form package (a directory with form.json and pages/)")
@@ -71,12 +75,24 @@ def form_members(form: Path) -> tuple[str, list[tuple[str, Path]]]:
     if not _FORM_ID.match(form_id):
         raise BundleError(f"form package directory name {form_id!r} is not a valid form id "
                           "(lowercase letters, digits and '-', at most 64 characters)")
+    try:
+        document = json.loads((directory / "form.json").read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise BundleError(f"form {form_id}: form.json is not valid JSON") from None
+    try:
+        layout, _ = read_form(document, form_id=form_id)
+    except ValueError as exc:
+        raise BundleError(f"form {form_id}: {exc}") from None
     pages_dir = directory / "pages"
     pages = sorted(p for p in pages_dir.rglob("*") if p.is_file()) if pages_dir.is_dir() else []
     if not pages:
         raise BundleError(f"form package {directory} has no reference pages under pages/")
     members = [(f"forms/{form_id}/form.json", directory / "form.json")]
     members += [(f"forms/{form_id}/pages/{p.relative_to(pages_dir).as_posix()}", p) for p in pages]
+    names = {name for name, _ in members}
+    for page in layout.pages:
+        if f"forms/{form_id}/{page.image}" not in names:
+            raise BundleError(f"form {form_id}: reference page {page.n} ({page.image}) is not under pages/")
     return form_id, members
 
 
@@ -92,6 +108,10 @@ def build_bundle(scan: Path, forms: list[Path], dest: Path) -> list[str]:
             raise BundleError(f"form id {form_id!r} is given twice")
         form_ids.append(form_id)
         members += form_files
+    if len(members) > MAX_FILES:
+        raise BundleError(f"the bundle would hold {len(members)} files, the engine accepts at most {MAX_FILES}")
+    if sum(path.stat().st_size for _, path in members) > MAX_TOTAL_BYTES:
+        raise BundleError(f"the bundle would exceed {MAX_TOTAL_BYTES // (1024 * 1024)} MB, the engine's limit")
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, path in members:
             # PNG and PDF scans are already compressed.

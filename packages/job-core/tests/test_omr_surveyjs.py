@@ -55,7 +55,7 @@ def test_rating_range_and_rate_values():
     )
     assert _cells(_field(layout, "r1")) == {"0": 0, "3": 3}
     assert _cells(_field(layout, "r2")) == {"b": "b"}
-    with pytest.raises(ValueError, match="'r3'.*'5'"):
+    with pytest.raises(ValueError, match="'r3': 1 of 1 cell keys match no choice value"):
         surveyjs_to_layout(
             _form({"type": "rating", "name": "r3", "rateMax": 4, "omr": {"page": 1, "cells": {"5": BOX}}}),
             form_id="demo",
@@ -149,12 +149,25 @@ def test_questions_without_omr_are_skipped():
     assert [field.id for field in layout.fields] == ["t"]
 
 
-def test_unknown_cell_key_names_question():
-    with pytest.raises(ValueError, match="'q1'.*'9'"):
+def test_unknown_cell_key_names_question_not_choices():
+    with pytest.raises(ValueError, match="'q1': 1 of 1 cell keys") as raised:
         surveyjs_to_layout(
-            _form({"type": "radiogroup", "name": "q1", "choices": [1, 2], "omr": {"page": 1, "cells": {"9": BOX}}}),
+            _form({"type": "radiogroup", "name": "q1", "choices": ["Nie", "Oft"],
+                   "omr": {"page": 1, "cells": {"Selten": BOX}}}),
             form_id="demo",
         )
+    assert not any(text in str(raised.value) for text in ("Nie", "Oft", "Selten"))
+
+
+def test_item_without_plain_value_names_question_and_type_not_content():
+    with pytest.raises(ValueError, match="'q1': 'choices' item 1 has no plain value \\(got dict\\)") as raised:
+        surveyjs_to_layout(
+            _form({"type": "radiogroup", "name": "q1",
+                   "choices": [1, {"value": {"de": "Licensed item text"}, "text": "Licensed item text"}],
+                   "omr": {"page": 1, "cells": {"1": BOX}}}),
+            form_id="demo",
+        )
+    assert "Licensed" not in str(raised.value)
 
 
 def test_unknown_matrix_column_names_question_and_row():

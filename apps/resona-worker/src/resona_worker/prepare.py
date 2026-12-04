@@ -66,6 +66,7 @@ class PrepareError(RuntimeError):
 @dataclass(frozen=True)
 class _Synthetic:
     fixture: str
+    """File under ``fixtures/``; for a ``generated`` fixture only a label (its suffix names the input)."""
     language: str
     options: dict[str, Any]
     expected: tuple[str, ...]
@@ -97,8 +98,10 @@ _SYNTHETIC: dict[str, tuple[_Synthetic, ...]] = {
         ),
     ),
     # A one-page form with four single-choice rows, one crossed: that row must read ``ok`` with
-    # its value, the others ``blank``. Needs no weights (classical OpenCV).
-    "omr": (_Synthetic(fixture="omr_synthetic.zip", language="de", options={}, expected=(), generated=True),),
+    # its value, the others ``blank``. Needs no weights (classical OpenCV). Built in code, not a file.
+    "omr": (
+        _Synthetic(fixture="generated:omr_fixture.zip", language="de", options={}, expected=(), generated=True),
+    ),
 }
 
 # Two synthetic speakers (macOS `say`: Anna, then Eddy). Speaker 1's clip ends at 2.51 s,

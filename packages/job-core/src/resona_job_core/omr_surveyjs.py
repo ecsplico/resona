@@ -5,6 +5,9 @@ Recognition runs on ``omr-layout/v1`` only; a ``form.json`` that is SurveyJS goe
 are the SurveyJS question names, matrix rows become one ``single`` field per row with the row
 value as id and the matrix name as ``question``, so the engine can rebuild SurveyJS-shaped data.
 
+Error messages name the question (and matrix row) and the kind of problem, never choice or item
+contents: SurveyJS texts are licensed and must not reach errors or logs.
+
 Pure Python, no image dependencies.
 """
 
@@ -28,6 +31,7 @@ from .omr import (
     SurveyJsOmrMatrix,
     is_omr_layout,
     option_key,
+    validation_problems,
 )
 
 _SINGLE_TYPES = frozenset({"radiogroup", "rating", "boolean", "dropdown"})
@@ -43,6 +47,29 @@ def is_surveyjs(doc: object) -> bool:
     if not isinstance(doc, dict) or is_omr_layout(doc):
         return False
     return isinstance(doc.get("pages"), list) or isinstance(doc.get("elements"), list)
+
+
+def read_form(document: object, *, form_id: str) -> tuple[OmrLayout, bool]:
+    """The layout of a parsed ``form.json`` of form ``form_id`` and whether it came from SurveyJS.
+
+    Raises :class:`ValueError` naming the offending question or field, never form texts:
+    for a document that is neither ``omr-layout/v1`` nor SurveyJS, an invalid layout, an
+    inconsistent SurveyJS question, or a layout id that differs from ``form_id``."""
+    if is_omr_layout(document):
+        try:
+            layout, surveyjs = OmrLayout.model_validate(document), False
+        except ValidationError as exc:
+            raise ValueError(f"invalid layout: {validation_problems(exc, document)}") from None
+    elif is_surveyjs(document):
+        try:
+            layout, surveyjs = surveyjs_to_layout(document, form_id=form_id), True
+        except ValidationError as exc:
+            raise ValueError(f"invalid layout: {validation_problems(exc)}") from None
+    else:
+        raise ValueError("form.json is neither omr-layout/v1 nor SurveyJS")
+    if layout.id != form_id:
+        raise ValueError(f"layout id {layout.id!r} differs from the form id")
+    return layout, surveyjs
 
 
 def surveyjs_to_layout(
@@ -119,7 +146,7 @@ def _fields(question: dict) -> list[LayoutField]:
     try:
         omr = SurveyJsOmr.model_validate(raw).root
     except ValidationError as exc:
-        raise ValueError(f"{label}: invalid 'omr': {exc}") from exc
+        raise ValueError(f"{label}: invalid 'omr': {validation_problems(exc)}") from exc
 
     if kind in _CELL_TYPES:
         if not isinstance(omr, SurveyJsOmrCells):
@@ -162,7 +189,7 @@ def _options(values: list[OptionValue], cells: dict, label: str) -> list[LayoutO
     by_key = {option_key(value): value for value in values}
     unknown = [key for key in cells if key not in by_key]
     if unknown:
-        raise ValueError(f"{label}: cell keys {unknown} are not choice values (known: {list(by_key)})")
+        raise ValueError(f"{label}: {len(unknown)} of {len(cells)} cell keys match no choice value")
     return [LayoutOption(value=value, box=cells[key]) for key, value in by_key.items() if key in cells]
 
 
@@ -190,9 +217,9 @@ def _values(items: Any, label: str, prop: str) -> list[OptionValue]:
     if not isinstance(items, list):
         raise ValueError(f"{label}: {prop!r} must be a list")
     values: list[OptionValue] = []
-    for item in items:
+    for index, item in enumerate(items):
         value = item.get("value") if isinstance(item, dict) else item
         if not isinstance(value, (bool, int, float, str)):
-            raise ValueError(f"{label}: {prop!r} item {item!r} has no plain value")
+            raise ValueError(f"{label}: {prop!r} item {index} has no plain value (got {type(value).__name__})")
         values.append(value)
     return values

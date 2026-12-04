@@ -148,7 +148,8 @@ def convert_omr(path: Path, *, options: OmrOptions, calibration: Calibration = C
         kind="omr", raw_text=table, markdown=table, warnings=warnings,
         structured={"omr": result.model_dump(mode="json", by_alias=True)},
         provenance=Provenance(stages=[StageProvenance(
-            stage="omr", engine="omr", model="opencv", accelerator="cpu", seconds=round(seconds, 3),
+            stage="omr", engine="omr", model="opencv", model_revision=f"calibration-{calibration['version']}",
+            accelerator="cpu", seconds=round(seconds, 3),
         )]),
     )
 
@@ -286,7 +287,8 @@ def _field_area(form: Form, page: int) -> tuple[float, float, float, float]:
 
 
 def _data(forms: list[Form], results: dict[tuple[str, str], FieldResult]) -> dict[str, dict[str, object]]:
-    """SurveyJS ``data`` per form: ``ok`` choice values only; matrix rows nested under their question."""
+    """``data`` per form: ``ok`` choice values only. SurveyJS forms are shaped as SurveyJS ``data``
+    (matrix rows nested under their question); layout forms stay flat by field id."""
     data: dict[str, dict[str, object]] = {}
     for form in forms:
         values: dict[str, object] = {}
@@ -294,10 +296,10 @@ def _data(forms: list[Form], results: dict[tuple[str, str], FieldResult]) -> dic
             result = results[(form.layout.id, field.id)]
             if result.state != "ok" or field.select == "text":
                 continue
-            if field.question is None:
-                values[field.id] = result.value
-            else:
+            if form.surveyjs and field.question is not None:
                 values.setdefault(field.question, {})[field.id] = result.value
+            else:
+                values[field.id] = result.value
         data[form.layout.id] = values
     return data
 

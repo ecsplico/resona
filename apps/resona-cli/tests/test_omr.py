@@ -26,10 +26,20 @@ def _hub(monkeypatch, tmp_path):
     monkeypatch.setenv("RESONA_API_URL", "http://hub.test")
 
 
+def _layout(form_id: str, pages: int) -> dict:
+    """A valid omr-layout/v1 document: one single-choice field per reference page."""
+    return {
+        "schema": "omr-layout/v1", "id": form_id,
+        "pages": [{"n": n, "image": f"pages/{n}.png"} for n in range(1, pages + 1)],
+        "fields": [{"id": f"item_{n}", "page": n, "select": "single",
+                    "options": [{"value": 0, "box": [0.1, 0.1, 0.02, 0.02]}]} for n in range(1, pages + 1)],
+    }
+
+
 def _form(root: Path, form_id: str, pages: int = 2) -> Path:
     directory = root / form_id
     (directory / "pages").mkdir(parents=True)
-    (directory / "form.json").write_text(json.dumps({"schema": "omr-layout/v1", "id": form_id}))
+    (directory / "form.json").write_text(json.dumps(_layout(form_id, pages)))
     for n in range(1, pages + 1):
         (directory / "pages" / f"{n}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([n]))
     return directory
@@ -105,7 +115,7 @@ def test_bundle_refuses_unusable_inputs(tmp_path, problem, message):
     elif problem == "no_pages":
         empty = tmp_path / "empty"
         empty.mkdir()
-        (empty / "form.json").write_text("{}")
+        (empty / "form.json").write_text(json.dumps(_layout("empty", 1)))
         forms = [empty]
     elif problem == "no_form_json":
         forms = [tmp_path]
@@ -118,6 +128,44 @@ def test_bundle_refuses_unusable_inputs(tmp_path, problem, message):
 
     with pytest.raises(BundleError, match=message):
         build_bundle(scan, forms, tmp_path / "job.zip")
+
+
+def test_invalid_layout_names_the_form_and_field(tmp_path):
+    directory = _form(tmp_path, "fbb")
+    layout = _layout("fbb", 2)
+    layout["fields"][1]["options"][0]["box"] = [0.9, 0.9, 0.5, 0.5]
+    (directory / "form.json").write_text(json.dumps(layout))
+
+    with pytest.raises(BundleError, match="^form fbb: invalid layout: field 'item_2' options\\[0\\].box"):
+        build_bundle(_pdf(tmp_path), [directory], tmp_path / "job.zip")
+
+
+def test_surveyjs_error_names_the_question_not_its_texts(tmp_path):
+    directory = _form(tmp_path, "fbb")
+    (directory / "form.json").write_text(json.dumps({"pages": [{"elements": [{
+        "type": "radiogroup", "name": "q7", "choices": [{"value": "nie", "text": "Licensed wording"}],
+        "omr": {"page": 1, "cells": {"oft": [0.1, 0.1, 0.02, 0.02]}}}]}]}))
+
+    with pytest.raises(BundleError, match="^form fbb: question 'q7'") as raised:
+        build_bundle(_pdf(tmp_path), [directory], tmp_path / "job.zip")
+    assert not any(text in str(raised.value) for text in ("Licensed", "nie", "oft"))
+
+
+def test_reference_page_outside_pages_is_refused(tmp_path):
+    directory = _form(tmp_path, "fbb", pages=1)
+    layout = _layout("fbb", 1)
+    layout["pages"][0]["image"] = "scans/1.png"
+    (directory / "form.json").write_text(json.dumps(layout))
+
+    with pytest.raises(BundleError, match="reference page 1 \\(scans/1.png\\) is not under pages/"):
+        build_bundle(_pdf(tmp_path), [directory], tmp_path / "job.zip")
+
+
+def test_bundle_over_the_engine_file_limit_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr("resona_cli.omr.MAX_FILES", 3)
+
+    with pytest.raises(BundleError, match="would hold 4 files, the engine accepts at most 3"):
+        build_bundle(_pdf(tmp_path), [_form(tmp_path, "fbb")], tmp_path / "job.zip")
 
 
 # -- Hub ----------------------------------------------------------------------

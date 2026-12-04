@@ -44,17 +44,13 @@ from resona_job_core import (
     AudioOptions,
     Candidate,
     DocumentOptions,
-    Endpoint,
-    EndpointKind,
     ExecutionProfile,
     OmrOptions,
     OrganizationSettings,
     PolicyDenied,
-    Stage,
     TEXT_EXECUTION_PROFILE,
     TextOptions,
     check_policy,
-    cloud_asr_endpoint_id,
     document_options_conflict,
 )
 from resona_postprocess.pipeline import build_pipeline, endpoint_ids
@@ -746,19 +742,6 @@ async def upload_with_link(
 
 # ── Job admission ─────────────────────────────────────────────────────────
 
-def _candidate_stage(candidate: Candidate, kind: str, settings: OrganizationSettings) -> Stage:
-    """The processing stage a candidate implies. Cloud providers are egress endpoints."""
-    endpoint_id = cloud_asr_endpoint_id(candidate.engine) if kind == "audio" else None
-    if endpoint_id is not None:
-        registered = next((ep for ep in settings.endpoints if ep.id == endpoint_id), None)
-        endpoint = registered or Endpoint(id=endpoint_id, kind=EndpointKind.CLOUD_ASR, model=candidate.model)
-        return Stage(name="asr", kind="asr", endpoint=endpoint)
-    if kind == "audio":
-        return Stage(name="asr", kind="asr")
-    # Form OMR is in-process image work like OCR; the stage kind only matters for endpoints.
-    return Stage(name="omr" if kind == "omr" else "ocr", kind="ocr")
-
-
 def _resolve_candidates(req: JobRequest, options: dict[str, Any], settings: OrganizationSettings,
                         media_type: str | None) -> tuple[str, list[Candidate]]:
     name = req.execution_profile or settings.default_execution_profile
@@ -911,7 +894,7 @@ def _execution_snapshot(session: Session, organization_id: str, req: JobRequest,
             name, candidates = TEXT_EXECUTION_PROFILE, []
         else:
             name, candidates = _resolve_candidates(req, options, settings, media_type)
-            check_policy(policy, [_candidate_stage(c, req.kind, settings) for c in candidates])
+            check_policy(policy, [settings.candidate_stage(c, req.kind) for c in candidates])
             options = _with_profile_defaults(req, options, settings.execution_profiles[name])
         postprocess = _resolve_postprocess(session, organization_id, req, settings, policy)
     except PolicyDenied as exc:
@@ -975,7 +958,7 @@ def admit_testbench_job(session: Session, organization_id: str, *, kind: str, la
         raise api_error(409, "settings_missing", "organization has no settings") from None
     try:
         policy = settings.policy(private=True)
-        check_policy(policy, [_candidate_stage(candidate, kind, settings)])
+        check_policy(policy, [settings.candidate_stage(candidate, kind)])
     except PolicyDenied as exc:
         raise api_error(403, "policy_denied", f"{exc.stage}: {exc.reason}") from None
     options = snapshot_options(_OPTIONS_MODEL[kind].model_validate({}))

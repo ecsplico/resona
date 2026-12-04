@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 
-from .bundle import Bundle, InvalidOmrBundle
+from .bundle import Bundle, InvalidOmrBundle, check_pixels, decode_png
 
 
 def page_count(bundle: Bundle) -> int:
@@ -23,16 +23,22 @@ def scan_pages(bundle: Bundle, *, dpi: int, first: int, last: int) -> Iterator[t
     """Yield ``(1-based scan page, BGR image)`` for pages ``first..last`` (inclusive), one at a time."""
     if bundle.scan_pdf is None:
         for number in range(first, last + 1):
-            image = cv2.imdecode(np.frombuffer(bundle.scan_images[number - 1], np.uint8), cv2.IMREAD_COLOR)
-            if image is None:
-                raise InvalidOmrBundle(f"scan page {number} is not a readable PNG")
-            yield number, image
+            yield number, decode_png(bundle.scan_images[number - 1], f"scan page {number}")
         return
+    scale = dpi / 72
     with _open_pdf(bundle.scan_pdf) as pdf:
         for number in range(first, last + 1):
-            page = pdf[number - 1]
             try:
-                bitmap = page.render(scale=dpi / 72, may_draw_forms=False)
+                page = pdf[number - 1]
+            except pdfium.PdfiumError as exc:
+                raise InvalidOmrBundle(f"scan.pdf page {number} cannot be read") from exc
+            try:
+                width, height = page.get_size()
+                check_pixels(width * scale, height * scale, f"scan.pdf page {number} at {dpi} dpi")
+                try:
+                    bitmap = page.render(scale=scale, may_draw_forms=False)
+                except pdfium.PdfiumError as exc:
+                    raise InvalidOmrBundle(f"scan.pdf page {number} cannot be rendered") from exc
                 try:
                     yield number, _bgr(bitmap)
                 finally:

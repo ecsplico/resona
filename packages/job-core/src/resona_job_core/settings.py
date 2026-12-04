@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
-from .policy import CLOUD_ASR_ENGINES, Endpoint, ExecutionPolicy
+from .policy import CLOUD_ASR_ENGINES, Endpoint, EndpointKind, ExecutionPolicy, Stage, cloud_asr_endpoint_id
 
 # ``external``: the engine runs at a cloud provider the worker calls (cloud ASR).
 Accelerator = Literal["metal", "cuda", "cpu", "external"]
@@ -184,6 +184,21 @@ class OrganizationSettings(BaseModel):
             approved_endpoint_ids=tuple(ep.id for ep in self.endpoints),
             endpoints=tuple(self.endpoints),
         )
+
+    def candidate_stage(self, candidate: Candidate, kind: str) -> Stage:
+        """The processing stage a ``kind`` job on ``candidate`` implies, for :func:`check_policy`.
+
+        Cloud ASR providers are egress endpoints (the registered one, else a stand-in under
+        its endpoint id); everything else runs in-process. Form OMR is image work like OCR:
+        its stage kind only matters for endpoints."""
+        if kind == "audio":
+            endpoint_id = cloud_asr_endpoint_id(candidate.engine)
+            if endpoint_id is None:
+                return Stage(name="asr", kind="asr")
+            registered = next((ep for ep in self.endpoints if ep.id == endpoint_id), None)
+            endpoint = registered or Endpoint(id=endpoint_id, kind=EndpointKind.CLOUD_ASR, model=candidate.model)
+            return Stage(name="asr", kind="asr", endpoint=endpoint)
+        return Stage(name="omr" if kind == "omr" else "ocr", kind="ocr")
 
 
 _MAC_AUDIO = Candidate(engine="mlx-whisper", model="mlx-community/whisper-large-v3-mlx", accelerator="metal")

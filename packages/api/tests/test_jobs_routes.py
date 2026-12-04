@@ -635,6 +635,39 @@ def test_omr_bundle_is_an_omr_job_on_the_omr_candidate(http, fresh_org, client_h
     assert granted.json()["job_id"] == job.id
 
 
+def _omr_worker(http, org_id, release: str) -> dict:
+    """An approved OMR worker heartbeating ``release``, without approving any release."""
+    with Session(engine) as session:
+        worker_id, token = enroll_worker(session, "omr-worker", org_id)
+        approve_worker(session, worker_id, private=True, capabilities=[OMR.model_dump(mode="json")])
+        session.commit()
+    worker = {"Authorization": f"Bearer {token}", "X-Resona-Worker-Protocol": "1"}
+    beat = http.post("/v1/workers/heartbeat", headers=worker, json={
+        "worker_protocol": 1, "runtime_version": release, "ready": True,
+        "reported_capabilities": [OMR.model_dump(mode="json")], "features": sorted(known_features())})
+    assert beat.status_code == 200, beat.text
+    return worker
+
+
+def test_omr_job_runs_on_a_known_release_without_a_cpu_platform_approval(http, fresh_org, client_headers):
+    # The OMR candidate is cpu, but mac-private is evaluated (and approved) on mac-metal only.
+    release = approve_release(fresh_org, execution_profiles=["mac-private"], platforms=["mac-metal"])
+    headers = client_headers(fresh_org)
+    resp = _submit_omr(http, headers, execution_profile="mac-private")
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["job_id"]
+
+    unknown = _omr_worker(http, fresh_org, f"9.9.9+t{uuid.uuid4().hex[:10]}")
+    assert http.get(f"/v1/jobs/{job_id}", headers=headers).json()["queue_reason"] == "release_not_approved"
+    assert claim(http, unknown, caps=(OMR,)).status_code != 200
+
+    known = _omr_worker(http, fresh_org, release)
+    assert http.get(f"/v1/jobs/{job_id}", headers=headers).json()["queue_reason"] == "waiting_capacity"
+    granted = claim(http, known, caps=(OMR,))
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["job_id"] == job_id
+
+
 def test_numbered_png_scans_make_an_omr_bundle(http, fresh_org, client_headers):
     data = _package({"scan-001.png": "png", "scan-002.png": "png", "forms/a/form.json": "{}"})
 

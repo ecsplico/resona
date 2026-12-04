@@ -7,15 +7,18 @@ blur, JPEG 70 with 4:2:0 chroma), wrapped into a zip with the form and its refer
 from __future__ import annotations
 
 import io
+import json
 import random
 import stat
+import struct
 import zipfile
 from functools import cache
 from pathlib import Path
 
 import omr_synthetic as s
+import pypdfium2 as pdfium
 import pytest
-from resona_engine_omr import CALIBRATION, InvalidOmrBundle, convert_omr
+from resona_engine_omr import CALIBRATION, MAX_PIXELS, InvalidOmrBundle, convert_omr
 from resona_engine_omr import bundle as bundle_module
 from resona_job_core import JobResult
 from resona_job_core.omr import BLANK_KEY, OmrResult
@@ -51,13 +54,13 @@ def _omr(result: JobResult) -> dict:
 
 @cache
 def _filled(variant: int):
-    """Variant ``variant`` of form A: its filled pages, truth and result."""
+    """Variant ``variant`` of form A: its filled pages, truth, zip and scan PDF."""
     rng = random.Random(variant)
     colours = {1: rng.choice([s.BLUE, s.BLACK]), 2: rng.choice([s.BLUE, s.BLACK])}
     pages, truth = s.fill(form(FORM_A), 1000 + variant, colours)
     scan = s.pdf_from_jpegs(_scan([pages[1], pages[2]], rng))
     content = s.bundle(scan, {FORM_A: form(FORM_A).layout()}, {FORM_A: form(FORM_A).pages})
-    return pages, truth, content
+    return pages, truth, content, scan
 
 
 @pytest.fixture(scope="module")
@@ -66,7 +69,7 @@ def runs(tmp_path_factory) -> list[tuple[dict, dict]]:
     tmp = tmp_path_factory.mktemp("omr")
     out = []
     for variant in range(VARIANTS):
-        _, truth, content = _filled(variant)
+        _, truth, content, _ = _filled(variant)
         result = convert_omr(_write(tmp, content, f"v{variant}.zip"), options=OmrOptions())
         out.append((truth, _omr(result)))
     return out
@@ -131,12 +134,14 @@ def test_result_shape(runs, tmp_path):
     ok = {k: f["value"] for k, f in result["fields"].items() if f["state"] == "ok" and k != "remarks"}
     assert result["data"] == {FORM_A: ok}, "ok choice values only; text fields carry no value"
 
-    job = convert_omr(_write(tmp_path, _filled(0)[2]), options=OmrOptions(crops=True))
+    calibration = {**CALIBRATION, "version": "fit-7"}
+    job = convert_omr(_write(tmp_path, _filled(0)[2]), options=OmrOptions(crops=True), calibration=calibration)
     assert job.kind == "omr"
     assert job.markdown == job.raw_text
     assert job.markdown.splitlines()[0] == "| Form | Feld | Wert | p | Zustand |"
     [stage] = job.provenance.stages
     assert (stage.stage, stage.engine, stage.model, stage.accelerator) == ("omr", "omr", "opencv", "cpu")
+    assert stage.model_revision == "calibration-fit-7", "the calibration actually used"
     assert _omr(job)["fields"]["synth_a_01"]["crop"]
 
 
@@ -202,11 +207,25 @@ def test_forms_option_restricts_the_forms(tmp_path):
         convert_omr(_write(tmp_path, content), options=OmrOptions(forms=["other"]))
 
 
+def test_layout_form_data_stays_flat_with_question_groups(tmp_path):
+    """``question`` on an omr-layout/v1 field groups it, but layout ``data`` is flat by field id."""
+    layout = form(FORM_A).layout()
+    for field in layout["fields"]:
+        if field["select"] == "single":
+            field["question"] = "items"
+    content = s.bundle(_filled(0)[3], {FORM_A: layout}, {FORM_A: form(FORM_A).pages})
+    result = _omr(convert_omr(_write(tmp_path, content), options=OmrOptions()))
+    ok = {k: f["value"] for k, f in result["fields"].items() if f["state"] == "ok" and k != "remarks"}
+    assert result["fields"]["synth_a_01"]["question"] == "items"
+    assert "items" not in result["data"][FORM_A]
+    assert result["data"] == {FORM_A: ok}
+
+
 # ── SurveyJS forms ───────────────────────────────────────────────────────────
 
 
 def test_surveyjs_form(tmp_path):
-    pages, truth, _ = _filled(2)
+    pages, truth, _, _ = _filled(2)
     rng = random.Random(11)
     scan = s.pdf_from_jpegs(_scan([pages[1], pages[2]], rng))
     content = s.bundle(scan, {FORM_A: form(FORM_A).surveyjs()}, {FORM_A: form(FORM_A).pages})
@@ -239,8 +258,6 @@ def _zip(entries: dict[str, bytes], *, symlink: str | None = None) -> bytes:
 
 
 def _minimal() -> dict[str, bytes]:
-    import json
-
     layout = form(FORM_A).layout()
     return {
         "scan-001.png": s.png(form(FORM_A).pages[1]),
@@ -290,6 +307,55 @@ def test_incomplete_bundles(tmp_path, change, message):
 def test_not_a_zip(tmp_path):
     with pytest.raises(InvalidOmrBundle, match="not a readable zip"):
         convert_omr(_write(tmp_path, b"plain text"), options=OmrOptions())
+
+
+def test_corrupt_deflate_member_is_an_invalid_bundle(tmp_path):
+    entries = _minimal()
+    name = f"forms/{FORM_A}/form.json"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for member, data in entries.items():
+            z.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED if member == name else zipfile.ZIP_STORED)
+        info = z.getinfo(name)
+    content = bytearray(out.getvalue())
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    # 0xff opens a deflate block of the reserved type 3: zlib.error, not a CRC mismatch.
+    content[start:start + info.compress_size] = b"\xff" * info.compress_size
+    with pytest.raises(InvalidOmrBundle, match="cannot read"):
+        convert_omr(_write(tmp_path, bytes(content)), options=OmrOptions())
+
+
+def _png_header(width: int, height: int) -> bytes:
+    """A PNG signature and IHDR claiming ``width`` x ``height``; no image data follows."""
+    ihdr = struct.pack(">II", width, height) + bytes([8, 2, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + b"\0\0\0\0"
+
+
+@pytest.mark.parametrize("member", ["scan-001.png", f"forms/{FORM_A}/pages/1.png"])
+def test_oversized_png_is_rejected_before_decoding(tmp_path, member):
+    side = int(MAX_PIXELS ** 0.5) + 1
+    entries = {**_minimal(), member: _png_header(side, side)}
+    with pytest.raises(InvalidOmrBundle, match="larger than 120 megapixels"):
+        convert_omr(_write(tmp_path, _zip(entries)), options=OmrOptions())
+
+
+def test_non_png_image_is_rejected(tmp_path):
+    entries = {**_minimal(), "scan-001.png": s.jpeg(form(FORM_A).pages[1])}
+    with pytest.raises(InvalidOmrBundle, match="scan page 1 is not a PNG"):
+        convert_omr(_write(tmp_path, _zip(entries)), options=OmrOptions())
+
+
+def test_oversized_pdf_page_is_rejected_before_rendering(tmp_path):
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(14400, 14400)  # the largest PDF page: 400 x 400 MP at 200 dpi
+    out = io.BytesIO()
+    pdf.save(out)
+    pdf.close()
+    entries = _minimal()
+    entries.pop("scan-001.png")
+    entries["scan.pdf"] = out.getvalue()
+    with pytest.raises(InvalidOmrBundle, match="scan.pdf page 1 at 200 dpi is larger than"):
+        convert_omr(_write(tmp_path, _zip(entries)), options=OmrOptions())
 
 
 def test_calibration_is_versioned():

@@ -20,6 +20,7 @@ from resona_job_core.omr import (
     is_omr_layout,
     omr_json_schemas,
     option_key,
+    validation_problems,
 )
 from resona_job_core.webhooks import JobEvent
 
@@ -182,6 +183,16 @@ def test_layout_rejects_inconsistent_documents(mutate):
     mutate(body)
     with pytest.raises(ValidationError):
         OmrLayout.model_validate(body)
+
+
+def test_validation_problems_name_the_field_not_the_input():
+    body = json.loads(json.dumps(LAYOUT))
+    body["fields"][1]["options"][0]["value"] = {"text": "Licensed answer text"}
+    with pytest.raises(ValidationError) as raised:
+        OmrLayout.model_validate(body)
+    problems = validation_problems(raised.value, body)
+    assert problems.startswith("field 'rater' options[0].value")
+    assert "Licensed" not in problems
 
 
 def test_option_key_matches_surveyjs_cell_keys():

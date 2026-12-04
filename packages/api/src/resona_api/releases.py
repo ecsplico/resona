@@ -158,6 +158,12 @@ def may_run(
     one. Requiring a known release still keeps builds the hub never saw (dev
     builds, an update whose ``prepare`` never finished) away from production text.
     Their remaining safety comes from the admission and per-stage policy checks.
+
+    OMR jobs (``candidate.engine == "omr"``) are gated like text jobs: release
+    evaluation measures ASR/OCR on the evaluation corpus and has no OMR corpus, and the
+    OMR candidate is ``cpu`` on profiles whose evaluations run on metal or cuda, so no
+    promotion could approve one. The OMR self-check in the worker's ``prepare`` is what
+    keeps a broken engine off production.
     """
     if not worker_release:
         return False
@@ -165,7 +171,7 @@ def may_run(
         return worker_release == snapshot_release
     if purpose == "testbench":
         return True
-    if candidate is None:
+    if candidate is None or candidate.engine == "omr":
         return worker_release in known
     return (execution_profile, platform_of(candidate), worker_release) in approved
 

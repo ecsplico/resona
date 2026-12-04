@@ -24,13 +24,21 @@ from __future__ import annotations
 import json
 from typing import Annotated, Literal, Union
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, ValidationError, model_validator
 
 LAYOUT_SCHEMA = "omr-layout/v1"
 RESULT_SCHEMA = "omr-result/v1"
 
 FORM_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 """Form id: lowercase slug (``disyps3-fbb-ssv``), also the folder name under ``forms/``."""
+
+# Bundle limits: the engine refuses a zip beyond them, clients check them before uploading.
+MAX_FILES = 500
+"""Upper bound on the number of zip members (directories included)."""
+MAX_TOTAL_BYTES = 200 * 1024 * 1024
+"""Upper bound on the summed uncompressed size of all zip members."""
+MAX_PIXELS = 120_000_000
+"""Upper bound on the pixels of one decoded image or rendered PDF page (A3 at 600 dpi is ~70 MP)."""
 
 BLANK_KEY = "_blank"
 """Key in :attr:`FieldResult.p` for "no option marked" (single-choice fields)."""
@@ -187,6 +195,30 @@ SurveyJsOmrQuestion = SurveyJsOmrCells | SurveyJsOmrMatrix | SurveyJsOmrBox
 def is_omr_layout(document: object) -> bool:
     """Whether a parsed ``form.json`` is ``omr-layout/v1`` (else it is read as SurveyJS)."""
     return isinstance(document, dict) and document.get("schema") == LAYOUT_SCHEMA
+
+
+def validation_problems(exc: ValidationError, document: object = None, *, limit: int = 5) -> str:
+    """``where: what`` per validation error, never the input values (form texts are licensed
+    and must not reach errors or logs). A ``fields[i]`` location in a layout ``document`` is
+    named by that field's id."""
+    fields = document.get("fields") if isinstance(document, dict) else None
+    errors = exc.errors(include_input=False, include_url=False, include_context=False)
+    shown = [f"{_where(error['loc'], fields)}: {error['msg']}" for error in errors[:limit]]
+    if len(errors) > limit:
+        shown.append(f"{len(errors) - limit} more")
+    return "; ".join(shown)
+
+
+def _where(loc: tuple[int | str, ...], fields: object) -> str:
+    head, rest = "", loc
+    if len(loc) >= 2 and loc[0] == "fields" and isinstance(loc[1], int) and isinstance(fields, list) \
+            and loc[1] < len(fields):
+        item = fields[loc[1]]
+        field_id = item.get("id") if isinstance(item, dict) else None
+        head = f"field {field_id!r}" if isinstance(field_id, str) and field_id else f"fields[{loc[1]}]"
+        rest = loc[2:]
+    path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in rest).lstrip(".")
+    return " ".join(part for part in (head, path) if part) or "form"
 
 
 # ── Result (omr-result/v1, JobResult.structured["omr"]) ───────────────────────

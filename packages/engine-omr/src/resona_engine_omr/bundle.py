@@ -8,7 +8,8 @@ Layout of the zip (see :mod:`resona_job_core.omr`)::
 
 The archive is untrusted: member names must be relative paths without ``..`` segments,
 symlinks are refused, and the member count and declared uncompressed size are bounded
-before anything is read.
+before anything is read. Images are PNG only; their pixel count (from the IHDR header) and
+that of rendered PDF pages are bounded by :data:`MAX_PIXELS` before anything is decoded.
 """
 
 from __future__ import annotations
@@ -16,20 +17,18 @@ from __future__ import annotations
 import json
 import re
 import stat
+import struct
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import cv2
 import numpy as np
-from pydantic import ValidationError
-from resona_job_core.omr import FORM_ID_PATTERN, OmrLayout, is_omr_layout
-from resona_job_core.omr_surveyjs import is_surveyjs, surveyjs_to_layout
+from resona_job_core.omr import FORM_ID_PATTERN, MAX_FILES, MAX_PIXELS, MAX_TOTAL_BYTES, OmrLayout
+from resona_job_core.omr_surveyjs import read_form
 
-MAX_TOTAL_BYTES = 200 * 1024 * 1024
-"""Upper bound on the summed uncompressed size of all members."""
-MAX_FILES = 500
-"""Upper bound on the number of members (directories included)."""
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _SCAN_PNG = re.compile(r"^scan-(\d{1,4})\.png$")
 _FORM_JSON = re.compile(r"^forms/([^/]+)/form\.json$")
@@ -38,6 +37,24 @@ _FORM_ID = re.compile(FORM_ID_PATTERN)
 
 class InvalidOmrBundle(ValueError):
     """The input zip is unsafe, incomplete or holds an invalid form description."""
+
+
+def check_pixels(width: float, height: float, what: str) -> None:
+    """Raise :class:`InvalidOmrBundle` when a ``width`` x ``height`` raster exceeds :data:`MAX_PIXELS`."""
+    if width * height > MAX_PIXELS:
+        raise InvalidOmrBundle(f"{what} is larger than {MAX_PIXELS // 1_000_000} megapixels")
+
+
+def decode_png(data: bytes, what: str) -> np.ndarray:
+    """Decode a PNG to BGR after checking its IHDR size against :data:`MAX_PIXELS`."""
+    if len(data) < 24 or not data.startswith(_PNG_SIGNATURE) or data[12:16] != b"IHDR":
+        raise InvalidOmrBundle(f"{what} is not a PNG")
+    width, height = struct.unpack(">II", data[16:24])
+    check_pixels(width, height, what)
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise InvalidOmrBundle(f"{what} is not a readable PNG")
+    return image
 
 
 @dataclass(frozen=True)
@@ -98,7 +115,8 @@ def _safe_name(name: str) -> bool:
 def _read(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     try:
         return archive.read(info)
-    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:  # CRC mismatch, encrypted member
+    # CRC mismatch, encrypted member, corrupt deflate stream, truncated member, unknown compression
+    except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error, EOFError, NotImplementedError) as exc:
         raise InvalidOmrBundle(f"cannot read {info.filename!r} from zip") from exc
 
 
@@ -133,27 +151,13 @@ def _load_form(archive: zipfile.ZipFile, members: dict[str, zipfile.ZipInfo], fo
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InvalidOmrBundle(f"form {form_id}: form.json is not valid JSON") from exc
     try:
-        if is_omr_layout(document):
-            layout, surveyjs = OmrLayout.model_validate(document), False
-        elif is_surveyjs(document):
-            layout, surveyjs = surveyjs_to_layout(document, form_id=form_id), True
-        else:
-            raise InvalidOmrBundle(f"form {form_id}: form.json is neither omr-layout/v1 nor SurveyJS")
-    except ValidationError as exc:
-        raise InvalidOmrBundle(f"form {form_id}: invalid layout ({exc.error_count()} errors)") from exc
-    except ValueError as exc:  # surveyjs_to_layout names the question
-        if isinstance(exc, InvalidOmrBundle):
-            raise
-        raise InvalidOmrBundle(f"form {form_id}: {exc}") from exc
-    if layout.id != form_id:
-        raise InvalidOmrBundle(f"form {form_id}: layout id {layout.id!r} differs from its folder")
+        layout, surveyjs = read_form(document, form_id=form_id)
+    except ValueError as exc:  # names the question or field, never form texts
+        raise InvalidOmrBundle(f"form {form_id}: {exc}") from None
     pages: dict[int, np.ndarray] = {}
     for page in layout.pages:
         member = f"forms/{form_id}/{page.image}"
         if member not in members:
             raise InvalidOmrBundle(f"form {form_id}: reference page {page.n} ({page.image}) missing")
-        image = cv2.imdecode(np.frombuffer(_read(archive, members[member]), np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
-            raise InvalidOmrBundle(f"form {form_id}: reference page {page.n} is not a readable image")
-        pages[page.n] = image
+        pages[page.n] = decode_png(_read(archive, members[member]), f"form {form_id}: reference page {page.n}")
     return Form(layout=layout, pages=pages, surveyjs=surveyjs)
