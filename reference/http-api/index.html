@@ -6326,6 +6326,12 @@ the GPU for the next job; it carries no content.</p>
 <td>no</td>
 <td></td>
 </tr>
+<tr>
+<td><code>omr</code></td>
+<td>array of <a href="#schema-Candidate">Candidate</a></td>
+<td>no</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <p><a id="schema-ExecutionProfile-Output"></a></p>
@@ -6469,6 +6475,9 @@ before postprocessing; it is set only when a postprocess step changed it.</p>
 <p><code>text</code> results (postprocess-only jobs) carry the uploaded text in <code>raw_text</code>,
 the profile output in <code>markdown</code> and the input again in <code>raw_markdown</code> when
 the profile changed it; they have no segments or pages.</p>
+<p><code>omr</code> results (scanned paper forms) carry the marks as <code>structured["omr"]</code>, an
+<code>omr-result/v1</code> document (:class:<code>resona_job_core.omr.OmrResult</code>); <code>markdown</code> and
+<code>raw_text</code> hold a field | value | p | state table.</p>
 <table>
 <thead>
 <tr>
@@ -6481,7 +6490,7 @@ the profile changed it; they have no segments or pages.</p>
 <tbody>
 <tr>
 <td><code>kind</code></td>
-<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code></td>
+<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code>, <code>"omr"</code></td>
 <td>yes</td>
 <td></td>
 </tr>
@@ -6603,7 +6612,7 @@ the profile changed it; they have no segments or pages.</p>
 </tr>
 <tr>
 <td><code>kind</code></td>
-<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code></td>
+<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code>, <code>"omr"</code></td>
 <td>yes</td>
 <td></td>
 </tr>
@@ -6795,7 +6804,7 @@ client runs on finished live text as a text job.</p>
 <tbody>
 <tr>
 <td><code>kind</code></td>
-<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code> or null</td>
+<td><code>"audio"</code>, <code>"document"</code>, <code>"text"</code>, <code>"omr"</code> or null</td>
 <td>yes</td>
 <td></td>
 </tr>
@@ -7781,7 +7790,7 @@ together by one engine call (Docling layout + table structure) share the value.<
 </tr>
 <tr>
 <td><code>stage</code></td>
-<td><code>"asr"</code>, <code>"diarize"</code>, <code>"ocr"</code>, <code>"layout"</code>, <code>"llm"</code></td>
+<td><code>"asr"</code>, <code>"diarize"</code>, <code>"ocr"</code>, <code>"layout"</code>, <code>"llm"</code>, <code>"omr"</code></td>
 <td>yes</td>
 <td></td>
 </tr>
