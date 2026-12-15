@@ -17,7 +17,7 @@ CALIBRATION: dict[str, float | str] = {
     "shrink": 0.15,
     "text_margin_mm": 1.0,
     "text_line_mm": 8.0,
-    "baseline_max": 0.05,
+    "baseline_max": 0.02,
     "slope": 6.0,
     "center": 1.0,
     "saturation": 2.0,
