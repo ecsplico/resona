@@ -199,12 +199,12 @@ def _read_page(
         pen = ink.resolve_pen(masks, cells, shrink, min_px=30 * page.px * page.px, calibration=cal)
     mask = masks[pen]
     fractions = ink.cell_ink(mask, cells, shrink=shrink, reach=float(cal["reach"]), px=page.px, join=page.join(pen))
-    baseline = float(np.median(fractions)) if len(fractions) else 0.0
     per_field: list[np.ndarray] = []
     start = 0
     for f in choice:
         per_field.append(fractions[start:start + len(f.options)])
         start += len(f.options)
+    baseline = score.blank_baseline(per_field, [f.select == "single" for f in choice], cal)
     excess = [np.maximum(0.0, values - baseline) for values in per_field]
     threshold = score.page_threshold(excess, cal)
 
@@ -222,10 +222,12 @@ def _read_page(
             value = [by_key[k] for k in marked] if state == "ok" else None
         out[f.id] = _field_result(form, f, image, page, value, p, state,
                                   dict(zip(keys, (float(v) for v in values))), options.crops)
+    mm = ink.PX_PER_MM_200DPI * page.px
+    margin, line = round(float(cal["text_margin_mm"]) * mm), round(float(cal["text_line_mm"]) * mm)
     for f in fields:
         if f.select != "text":
             continue
-        share = ink.area_ink(mask, _pixels(f.box, width, height), shrink)
+        share = ink.area_ink(mask, _pixels(f.box, width, height), margin, line)
         p = score.text_filled(share, baseline, cal)
         state = score.text_state(p, weak_below=options.weak_below)
         out[f.id] = _field_result(form, f, image, page, None, p, state, {FILLED_KEY: share}, options.crops)

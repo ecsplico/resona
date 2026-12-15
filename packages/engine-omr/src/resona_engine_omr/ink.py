@@ -19,6 +19,8 @@ from .calibration import Calibration
 
 REFERENCE_WIDTH_200DPI = 1654
 """A4 width at 200 dpi; pixel sizes below are given for it and scaled with the canvas."""
+PX_PER_MM_200DPI = 200 / 25.4
+"""Pixels per millimetre at 200 dpi; times :attr:`Canvas.px` gives canvas pixels per mm."""
 ANGLE_BINS = 12
 """Directions around a cell centre checked for an open circle."""
 SURROUND_BINS = 10
@@ -358,10 +360,22 @@ def _ring_encloses(shape: np.ndarray, centers: np.ndarray, pen_px: int) -> list[
     return [int(j) for j in inside if filled[int(centers[j, 1]), int(centers[j, 0])]]
 
 
-def area_ink(pen: np.ndarray, box: tuple[int, int, int, int], shrink: float) -> float:
-    """Share of pen pixels in ``box`` shrunk by ``shrink`` (text fields: is anything written?)."""
-    window = _window(pen, inner(box, shrink))
-    return float(window.mean()) if window.size else 0.0
+def area_ink(pen: np.ndarray, box: tuple[int, int, int, int], margin: int, line: int) -> float:
+    """Share of pen pixels in the most inked band ``line`` pixels high of ``box``, without a
+    fixed ``margin`` of pixels on every side (text fields: is anything written?).
+
+    A fixed margin, not a share of the size: a share of a long writing line cuts away
+    centimetres, and with them a short entry at its start; the margin never takes more than a
+    quarter of a side. The band, not the whole box: one written line in a free-text box of
+    several lines is as clear as one on a single writing line."""
+    x, y, w, h = box
+    dx, dy = min(margin, w // 4), min(margin, h // 4)
+    window = _window(pen, (x + dx, y + dy, max(1, w - 2 * dx), max(1, h - 2 * dy)))
+    if not window.size:
+        return 0.0
+    rows = np.concatenate(([0], np.cumsum(window.sum(axis=1, dtype=np.int64))))
+    band = max(1, min(line, window.shape[0]))
+    return float((rows[band:] - rows[:-band]).max()) / (band * window.shape[1])
 
 
 def _window(image: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:

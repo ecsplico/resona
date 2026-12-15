@@ -1,14 +1,15 @@
 """From ink per cell to probabilities and a field state.
 
 Per page, the ink of each option cell is taken relative to the page's blank-cell baseline
-(median ink of all option cells: most cells on a page are blank) and divided by the page's
+(:func:`blank_baseline`: ink of the cells that are empty for certain) and divided by the page's
 ink threshold (a share of the typical mark on that page, after Kenny ``schwelle_triplet``),
 so a thin pen, a blurred scan or heavy JPEG do not move the decision. Each option gets a
 logistic score ``slope * (min(ink / threshold, saturation) - center)`` and from it an
 independent probability ``q`` of being marked; capped, so a filled box does not outvote a
 cross next to it (both are marks). Single choice: ``p(option) ∝ q``,
 ``p(_blank) ∝ Π(1 - q)``, normalized to sum 1, so two marks share the mass and the field is
-``multiple``. Multi: ``p = q`` per option. Text: a sigmoid on the ink share of the writing area.
+``multiple``. Multi: ``p = q`` per option. Text: a sigmoid on the ink share of the writing area
+(its most inked line band, see :func:`resona_engine_omr.ink.area_ink`).
 
 Parameters come from the calibration (:mod:`.calibration`).
 """
@@ -21,6 +22,25 @@ import numpy as np
 from resona_job_core.omr import BLANK_KEY, FILLED_KEY
 
 from .calibration import Calibration
+
+
+def blank_baseline(inks: Sequence[np.ndarray], single: Sequence[bool], calibration: Calibration) -> float:
+    """Ink of an empty cell on this page, at most ``baseline_max``.
+
+    Not the median of all cells: on a page where most boxes are crossed (a short form, a
+    checkbox list ticked through) that median is itself a mark and crossed boxes read blank.
+    The cells that are empty for certain are every option of a single-choice field of two or
+    more options but its most inked one; their median is the baseline. A page without such a
+    field takes its least inked cells (within ``threshold_min`` of the lowest). A blank cell
+    never carries the ink of a mark, so the cap keeps a page whose every cell is crossed from
+    reading blank."""
+    empty = [np.delete(values, int(values.argmax())) for values, one in zip(inks, single) if one and len(values) >= 2]
+    if empty:
+        cells = np.concatenate(empty)
+    else:
+        every = np.concatenate(list(inks)) if len(inks) else np.zeros(0)
+        cells = every[every <= every.min() + float(calibration["threshold_min"])] if len(every) else every
+    return min(float(np.median(cells)), float(calibration["baseline_max"])) if len(cells) else 0.0
 
 
 def page_threshold(excess: Sequence[np.ndarray], calibration: Calibration) -> float:
