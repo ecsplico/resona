@@ -33,7 +33,7 @@ def _settings(audio: list[Candidate], document: list[Candidate]) -> Organization
 
 @pytest.fixture(autouse=True)
 def docling_stages(monkeypatch) -> None:
-    """Docling 2.129's stage weights (``stage_weights()``) without importing Docling."""
+    """Docling 2.158's stage weights (``stage_weights()``) without importing Docling."""
     monkeypatch.setattr(
         prepare_module, "_stage_weights", lambda kind: [(LAYOUT, "main"), (TABLE, "v2.3.0")] if kind == "document" else []
     )

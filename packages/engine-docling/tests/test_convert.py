@@ -360,11 +360,16 @@ def test_rapidocr_celsius_sign_is_written_as_latin_degree_c_in_every_text() -> N
         assert cell in result.markdown, cell
 
 
-def test_rapidocr_rejects_korean_without_bundled_weights() -> None:
-    from rapidocr.utils.model_resolver import PP_OCRV6_LANGS
+def _ppocrv6_languages() -> set[str]:
+    from rapidocr.utils.model_resolver import list_supported_langs
+    from rapidocr.utils.typings import OCRVersion, TaskType
 
-    # Pinned rapidocr 3.9.2: Korean is outside the bundled PP-OCRv6 recognizer (PP-OCRv5 download on first use).
-    assert "korean" not in PP_OCRV6_LANGS
+    return set(list_supported_langs(TaskType.REC, OCRVersion.PPOCRV6))
+
+
+def test_rapidocr_rejects_korean_without_bundled_weights() -> None:
+    # Pinned rapidocr 3.10.1: Korean is outside the bundled PP-OCRv6 recognizer (PP-OCRv5 download on first use).
+    assert not {"ko", "korean"} & _ppocrv6_languages()
     with pytest.raises(ConflictingDocumentOptions):
         convert_document(
             FIXTURES / "scan.pdf",
@@ -373,15 +378,13 @@ def test_rapidocr_rejects_korean_without_bundled_weights() -> None:
 
 
 def test_every_language_admitted_for_rapidocr_is_served_by_the_bundled_recognizer() -> None:
-    from rapidocr.utils.model_resolver import PP_OCRV6_LANGS
-
     admitted = [
         lang for lang in get_args(Language)
         if document_options_conflict(DocumentOptions(ocr="force", languages=[lang]), "rapidocr") is None
     ]
 
     # Resona language codes equal rapidocr's codes for every PP-OCRv6 language.
-    assert admitted and set(admitted) <= PP_OCRV6_LANGS
+    assert admitted and set(admitted) <= _ppocrv6_languages()
 
 
 def test_rapidocr_serves_all_latin_languages_with_the_one_bundled_recognizer() -> None:
@@ -426,7 +429,7 @@ def test_job_result_round_trips_through_json() -> None:
     assert restored == result
     assert restored.provenance.input_sha256 is not None
     assert restored.provenance.runtime_version is not None
-    assert restored.provenance.runtime_version.startswith("docling==2.129")
+    assert restored.provenance.runtime_version.startswith("docling==2.158")
 
 
 _HEADER, _BODY, _FOOTER = (780.0, 760.0), (450.0, 400.0), (40.0, 20.0)  # (top, bottom), bottom-left origin, H=800

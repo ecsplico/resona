@@ -1,6 +1,6 @@
 """Turn scanned pages upright before Docling sees them.
 
-Docling 2.129 runs layout, OCR and reading order on the page as scanned; an upside-down
+Docling 2.158 runs layout, OCR and reading order on the page as scanned; an upside-down
 or quarter-turned page yields reversed line order and garbled OCR. Each page is rendered
 at :data:`OSD_DPI`, Tesseract's orientation detection (``--psm 0``, ``osd`` traineddata)
 names the clockwise turn that makes it upright, and the page is turned before conversion:

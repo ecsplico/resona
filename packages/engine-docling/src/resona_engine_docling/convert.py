@@ -2,7 +2,7 @@
 
 Runs ``DocumentConverter`` directly; there is no CLI subprocess and no docling-serve
 endpoint. Options are typed (:class:`DocumentOptions`) and translated here into the
-exact Docling 2.129 option classes; nothing is forwarded verbatim. With OCR on, pages
+exact Docling 2.158 option classes; nothing is forwarded verbatim. With OCR on, pages
 are turned upright first (:mod:`.orientation`, Tesseract OSD).
 """
 
@@ -383,7 +383,7 @@ def _layout_spec():  # type: ignore[no-untyped-def]
     return PdfPipelineOptions().layout_options.model_spec
 
 
-# Docling 2.129 ``TableStructureModel`` loads these weights (``download_models``) and
+# Docling 2.158 ``TableStructureModel`` loads these weights (``download_models``) and
 # forces MPS to CPU ("Disable MPS here, until we know why it makes things slower").
 _TABLEFORMER_REPO = "docling-project/docling-models"
 _TABLEFORMER_REVISION = "v2.3.0"

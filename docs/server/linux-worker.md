@@ -226,7 +226,7 @@ Every stage records its real device and, on CUDA/Metal stages, the peak device m
 asr     whisper              large-v3@e5b1a55b…                              cuda  8962 MiB
 layout  docling-layout       docling-project/docling-layout-heron@8f39ad3c…  cuda   575 MiB
 layout  docling-tableformer  docling-project/docling-models@fc0f2d45…        cuda   575 MiB
-ocr     rapidocr             rapidocr-ppocr@3.9.2                            cpu
+ocr     rapidocr             rapidocr-ppocr@3.10.1                           cpu
 ```
 
 ## Silence
