@@ -224,6 +224,8 @@
                     <cds-textarea id="tb-reference" label="Reference" rows="12"></cds-textarea>
                     <div class="block-tools">
                       <cds-button id="tb-save-reference" kind="primary" size="sm" disabled>Save as reference</cds-button>
+                      <cds-button id="tb-load-reference" kind="tertiary" size="sm">Load corrected file</cds-button>
+                      <input id="tb-reference-file" type="file" accept=".md,.markdown,.txt,text/plain,text/markdown" hidden>
                     </div>
                   </section>
                 </div>
@@ -259,7 +261,11 @@
 
             <div id="tb-panel-leaderboard" class="tb-panel" role="tabpanel" aria-labelledby="tb-tab-leaderboard" hidden>
               <p class="page-note">Mean over completed bench runs on corrected items. Draft runs are excluded: the reference started from the draft output, so the draft would score in its own favour. Candidates were not necessarily run on the same items, so compare the item count (n) before the means. The best value per column is marked.</p>
+              <p class="page-note">Rows are per candidate and worker release, so runs before and after an engine upgrade stay apart. Rating is the mean manual score (1 = unusable, 5 = perfect) of rated runs, drafts included.</p>
               <p id="tb-lb-corrected" class="page-note"></p>
+              <div class="block-tools">
+                <cds-button id="tb-rerun-all" kind="tertiary" size="sm">Re-run every candidate on corrected items</cds-button>
+              </div>
               <div id="lb-audio-table" class="table-gap"></div>
               <div id="lb-document-table" class="table-gap"></div>
             </div>

@@ -328,6 +328,13 @@ class TestbenchRun(SQLModel, table=True):
     device: Optional[str] = Field(default=None)
     wer: Optional[float] = Field(default=None, sa_column=Column(Float, nullable=True))
     cer: Optional[float] = Field(default=None, sa_column=Column(Float, nullable=True))
+    # The result's ``provenance.runtime_version`` (the worker's Resona release; an engine pin
+    # change bumps it): runs of one candidate before and after an upgrade stay apart in the leaderboard.
+    runtime_version: Optional[str] = Field(default=None)
+    # Manual quality score (1 = unusable … 5 = perfect) an org admin gave the output, with a note.
+    rating: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    rating_note: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    rated_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
     created_at: datetime = Field(
         default_factory=_utcnow,
         sa_column=Column(DateTime, nullable=False),

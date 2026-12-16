@@ -1,4 +1,4 @@
-"""`resona testbench add|list|status`."""
+"""`resona testbench add|list|reference|rerun|rate|status`."""
 import json
 from unittest.mock import MagicMock, patch
 
@@ -98,3 +98,73 @@ def test_status_disabled():
 
     assert result.exit_code == 0, result.output
     assert "enabled: false" in result.stdout
+
+
+def test_reference_uploads_the_corrected_file(tmp_path):
+    f = tmp_path / "scan.md"
+    f.write_text("# Befund\n", encoding="utf-8")
+    client = MagicMock()
+    client.testbench_set_reference_file.return_value = {"id": 4, "status": "corrected", "reference": "# Befund\n"}
+
+    result = _run(client, "reference", "4", str(f))
+
+    assert result.exit_code == 0, result.output
+    assert client.testbench_set_reference_file.call_args.args == (4, f)
+    assert "4\tcorrected\treference: 9 characters" in result.stdout
+
+
+def test_rerun_parses_candidates_and_items():
+    client = MagicMock()
+    client.testbench_rerun.return_value = {
+        "items": [{"item_id": 1, "id": 5, "status": "queued",
+                   "candidate": {"engine": "docling", "model": "docling-standard", "accelerator": "cpu",
+                                 "ocr_engine": "rapidocr"}}],
+        "skipped": 2,
+    }
+
+    result = _run(client, "rerun", "-c", "docling/docling-standard@cpu#rapidocr", "-i", "1", "--include-uncorrected")
+
+    assert result.exit_code == 0, result.output
+    assert client.testbench_rerun.call_args.args == (
+        [{"engine": "docling", "model": "docling-standard", "accelerator": "cpu", "ocr_engine": "rapidocr"}],
+    )
+    assert client.testbench_rerun.call_args.kwargs == {"item_ids": [1], "corrected_only": False}
+    assert "1\t5\tqueued\tdocling/docling-standard@cpu#rapidocr" in result.stdout
+    assert "skipped (already active): 2" in result.output
+
+
+def test_rerun_defaults_to_every_offered_candidate():
+    cand = {"engine": "faster-whisper", "model": "m", "accelerator": "cpu"}
+    client = MagicMock()
+    client.testbench_candidates.return_value = {"items": [{"kind": "audio", "candidate": cand}]}
+    client.testbench_rerun.return_value = {"items": [], "skipped": 0}
+
+    result = _run(client, "rerun")
+
+    assert result.exit_code == 0, result.output
+    assert client.testbench_rerun.call_args.args == ([cand],)
+    assert client.testbench_rerun.call_args.kwargs == {"item_ids": None, "corrected_only": True}
+
+
+def test_rerun_rejects_a_malformed_candidate():
+    result = _run(MagicMock(), "rerun", "-c", "docling@cpu")
+
+    assert result.exit_code == 1
+    assert "engine/model@accelerator" in result.output
+
+
+def test_rate_and_clear():
+    client = MagicMock()
+    client.testbench_rate_run.return_value = {"id": 9, "rating": 4}
+    result = _run(client, "rate", "3", "9", "4", "--note", "gut")
+    assert result.exit_code == 0, result.output
+    assert client.testbench_rate_run.call_args.args == (3, 9, 4, "gut")
+
+    client.testbench_rate_run.return_value = {"id": 9, "rating": None}
+    result = _run(client, "rate", "3", "9", "--clear")
+    assert result.exit_code == 0, result.output
+    assert client.testbench_rate_run.call_args.args == (3, 9, None, None)
+    assert "rating: -" in result.stdout
+
+    assert _run(client, "rate", "3", "9").exit_code == 1
+    assert _run(client, "rate", "3", "9", "6").exit_code != 0

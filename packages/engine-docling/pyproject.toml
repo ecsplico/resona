@@ -26,9 +26,9 @@ dependencies = [
     "resona-job-core>=0.1.0",
     # Pinned: the adapter binds to Docling option classes and export APIs of this exact release.
     # `ocrmac` resolves to the Apple Vision backend only on darwin; `rapidocr` is the cross-platform ONNX OCR.
-    "docling[ocrmac,rapidocr]==2.129.0",
-    # docling 2.129 resolves PP-OCR recognizers via PP_OCRV6_LANGS, which rapidocr 3.10 no longer exposes.
-    "rapidocr==3.9.2",
+    "docling[ocrmac,rapidocr]==2.158.0",
+    # Pinned with docling: the bundled PP-OCRv6 recognizer (and the languages it serves) comes from this wheel.
+    "rapidocr==3.10.1",
     # orientation.py renders pages and turns rasters itself (both already Docling dependencies).
     "pypdfium2>=5",
     "pillow>=11",

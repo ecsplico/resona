@@ -103,12 +103,12 @@ def claim(http, worker, caps):
     return http.post("/v1/workers/claim?wait=0", json={"capabilities": [dump(c) for c in caps]}, headers=worker)
 
 
-def result_body(text, *, kind="audio", seconds=1.0, accelerator="cpu", markdown=None, warnings=()):
+def result_body(text, *, kind="audio", seconds=1.0, accelerator="cpu", markdown=None, warnings=(), release=None):
     stage = "asr" if kind == "audio" else "layout"
     return {
         "schema_version": 1, "kind": kind, "raw_text": text,
         "markdown": text if markdown is None else markdown, "warnings": list(warnings),
-        "provenance": {"stages": [{
+        "provenance": {"runtime_version": release, "stages": [{
             "stage": stage, "engine": "engine", "model": "model", "accelerator": accelerator,
             "seconds": seconds,
         }]},
@@ -583,6 +583,84 @@ def test_bench_runs_metrics_alignment_and_a_leaderboard_that_excludes_drafts(
     board = http.get(f"{BASE}/leaderboard", headers=admin).json()
     assert [r["candidate"]["engine"] for r in board["items"]] == ["faster-whisper", "mlx-whisper"]
     assert board["items"][0]["wer_mean"] == 0.0 and board["items"][1]["wer_mean"] == pytest.approx(1 / 3)
+
+
+def test_corrected_file_becomes_the_reference(http, bench_org, admin_headers, client_headers, wav_bytes):
+    admin = admin_headers(bench_org)
+    _, worker = online_worker(http, bench_org, [MAC_AUDIO])
+    item = contribute(http, admin, wav_bytes)
+    finish_next(http, worker, [MAC_AUDIO], "Hallo Welt", accelerator="metal")
+    path = f"{BASE}/items/{item['id']}/reference/file"
+
+    stored = http.put(path, content="\ufeffHallo Welt heute\n".encode(), headers=admin)
+    assert stored.status_code == 200, stored.text
+    detail = stored.json()
+    assert detail["reference"] == "Hallo Welt heute\n" and detail["status"] == "corrected"
+    assert detail["draft"]["wer"] == pytest.approx(1 / 3)  # completed runs re-scored
+
+    assert error_code(http.put(path, content=b"\xff\xfe broken", headers=admin)) == "invalid_reference"
+    assert error_code(http.put(path, content=b"  \n", headers=admin)) == "invalid_reference"
+    assert http.put(path, content=b"x", headers=client_headers(bench_org)).status_code == 403
+    assert http.put(f"{BASE}/items/999999/reference/file", content=b"x", headers=admin).status_code == 404
+
+
+def test_rating_runs_and_a_leaderboard_split_by_release(http, bench_org, admin_headers, wav_bytes):
+    admin = admin_headers(bench_org)
+    _, worker = online_worker(http, bench_org, [CPU_AUDIO, MAC_AUDIO])
+    caps = [CPU_AUDIO, MAC_AUDIO]
+    first = contribute(http, admin, wav_bytes)
+    finish_next(http, worker, caps, "Hallo Welt", accelerator="metal", release="0.2.8")
+    second = contribute(http, admin, wav_bytes, label="uncorrected")
+    put_reference(http, admin, first["id"], "Hallo Welt heute")
+
+    # the second item has no reference: by default only corrected items run
+    queued = http.post(f"{BASE}/runs", headers=admin, json={"candidates": [dump(CPU_AUDIO)]})
+    assert queued.status_code == 201, queued.text
+    assert [(r["item_id"], r["candidate"]) for r in queued.json()["items"]] == [(first["id"], dump(CPU_AUDIO))]
+    again = http.post(f"{BASE}/runs", headers=admin, json={"candidates": [dump(CPU_AUDIO)]}).json()
+    assert again == {"items": [], "skipped": 1}
+    # the second item's draft and the bench run
+    while (granted := claim(http, worker, caps)).status_code == 200:
+        claimed = granted.json()
+        post_result(http, claimed["job_id"], worker, claimed["lease_token"],
+                    result_body("hallo welt heut", release="0.2.8"))
+
+    # after a worker upgrade the same candidate runs again; its rows stay apart
+    rerun = http.post(f"{BASE}/runs", headers=admin,
+                      json={"candidates": [dump(CPU_AUDIO)], "item_ids": [first["id"]]}).json()
+    assert len(rerun["items"]) == 1 and rerun["skipped"] == 0
+    finish_next(http, worker, caps, "Hallo Welt heute", release="0.2.9")
+
+    runs = {r["runtime_version"]: r for r in get_item(http, admin, first["id"])["runs"] if r["role"] == "bench"}
+    assert set(runs) == {"0.2.8", "0.2.9"}
+    rated = http.put(f"{BASE}/items/{first['id']}/runs/{runs['0.2.9']['id']}/rating", headers=admin,
+                     json={"score": 5, "note": "  perfect  "})
+    assert rated.status_code == 200, rated.text
+    assert (rated.json()["rating"], rated.json()["rating_note"]) == (5, "perfect")
+    assert rated.json()["rated_at"] is not None
+    http.put(f"{BASE}/items/{first['id']}/runs/{runs['0.2.8']['id']}/rating", headers=admin, json={"score": 2})
+
+    board = http.get(f"{BASE}/leaderboard", headers=admin).json()["items"]
+    cpu = {r["runtime_version"]: r for r in board if r["candidate"] == dump(CPU_AUDIO)}
+    assert cpu["0.2.9"]["wer_mean"] == 0.0 and cpu["0.2.9"]["rating_mean"] == 5.0 and cpu["0.2.9"]["rated"] == 1
+    assert cpu["0.2.8"]["wer_mean"] == pytest.approx(1 / 3) and cpu["0.2.8"]["rating_mean"] == 2.0
+
+    cleared = http.put(f"{BASE}/items/{first['id']}/runs/{runs['0.2.9']['id']}/rating", headers=admin,
+                       json={"score": None, "note": "ignored"}).json()
+    assert (cleared["rating"], cleared["rating_note"], cleared["rated_at"]) == (None, None, None)
+
+    bad = http.put(f"{BASE}/items/{first['id']}/runs/{runs['0.2.9']['id']}/rating", headers=admin, json={"score": 6})
+    assert bad.status_code == 422
+    pending = http.post(f"{BASE}/items/{second['id']}/runs", headers=admin,
+                        json={"candidates": [dump(CPU_AUDIO)]}).json()["items"][0]
+    not_done = http.put(f"{BASE}/items/{second['id']}/runs/{pending['id']}/rating", headers=admin, json={"score": 3})
+    assert not_done.status_code == 409 and error_code(not_done) == "run_not_completed"
+
+    # an untested candidate is refused; unknown item ids are 404
+    refused = http.post(f"{BASE}/runs", headers=admin, json={"candidates": [dump(CUDA_AUDIO)]})
+    assert refused.status_code == 422 and error_code(refused) == "unavailable_candidate"
+    missing = http.post(f"{BASE}/runs", headers=admin, json={"candidates": [dump(CPU_AUDIO)], "item_ids": [999999]})
+    assert missing.status_code == 404
 
 
 def test_runs_are_limited_to_candidates_a_worker_has_tested(http, bench_org, admin_headers, wav_bytes):

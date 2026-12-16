@@ -23,8 +23,8 @@ It is a hub feature, **off by default**, and only an organization admin can read
 Item status: `awaiting_draft` (draft run not completed) → `needs_correction` (draft done, no
 reference) → `corrected`.
 
-Correcting references, starting bench runs and the leaderboard are **admin UI only**; the CLI
-contributes and lists.
+Comparing runs (word diff) and the leaderboard are **admin UI only**; the CLI contributes, lists,
+loads corrected files as references, re-runs candidates and rates runs.
 
 ## Enabling it
 
@@ -44,7 +44,19 @@ resona testbench status
 resona testbench add memo.m4a scans/ --language de --label "Arzt-Brief"   # contribute files / directories
 resona testbench list --status needs_correction                           # org admin
 resona testbench status                                                   # enabled, item/corrected/run counts
+resona testbench reference 12 scan.corrected.md                           # corrected file → reference (org admin)
+resona testbench rerun                                                    # every offered candidate on every corrected item
+resona testbench rerun -c docling/docling-standard@cpu#rapidocr -i 12     # one candidate, one item
+resona testbench rate 12 40 4 --note "Tabelle korrekt, Kopfzeile fehlt"   # manual score 1..5 (--clear removes it)
 ```
+
+`reference` uploads a UTF-8 file (Markdown or plain text, BOM stripped) as the item's reference; the
+admin UI's **Load corrected file** button does the same into the editor, where it still has to be
+saved. `rerun` queues one bench run per candidate and item of its kind; `-c` takes
+`engine/model@accelerator[#ocr_engine]` and defaults to every offered candidate, `-i` defaults to
+all corrected items (`--include-uncorrected` adds the others). Pairs that already have a queued or
+running run are skipped. The leaderboard's **Re-run every candidate on corrected items** button
+does the same as a bare `rerun`.
 
 `add` prints `<item id> <status> <kind> <file>` per file (or `--json`). `list` accepts `--kind
 audio|document`, `--status`, `--limit`, `--cursor`, `--json`. The Python equivalents are the
@@ -81,6 +93,13 @@ Bench runs on corrected audio items also feed the engine recommendations of
 `GET /v1/engines?languages=` (basis `testbench`, used when no promoted baseline covers the
 candidate): WER per item language and speed as `asr` stage seconds per 30 s of audio, where the audio
 length is the end of the last transcript segment.
+
+Leaderboard rows are per candidate **and worker release** (`provenance.runtime_version` of the
+result), so runs before and after an engine upgrade (e.g. a new Docling pin) stay apart: re-run
+after upgrading the workers and compare the two rows. Besides the error rates, an org admin can
+rate each completed run by hand (1 = unusable … 5 = perfect, optional note); the leaderboard shows
+the mean rating and the number of rated runs, drafts included, since a rating is not biased by the
+reference. Useful for documents, where CER misses layout, table and heading quality.
 
 When the reference changes, all completed runs of the item are re-scored. The word diff aligns the
 normalized words (`equal`, `substitute`, `insert`, `delete`). See

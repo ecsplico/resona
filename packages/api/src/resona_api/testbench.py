@@ -36,6 +36,9 @@ ITEM_STATUSES = ("awaiting_draft", "needs_correction", "corrected")
 MAX_RUN_CANDIDATES = 16
 MAX_REFERENCE_CHARS = 1_000_000
 MAX_LABEL_CHARS = 120
+RATING_MIN, RATING_MAX = 1, 5
+MAX_RATING_NOTE_CHARS = 2000
+MAX_RERUN_ITEMS = 500
 
 
 # -- helpers --------------------------------------------------------------
@@ -251,6 +254,7 @@ def _capture(session: Session, run: TestbenchRun, job: Job, storage_id: str) -> 
     storage.write_bytes_atomic(storage.testbench_run_path(storage_id, run.id), raw)
     run.seconds = round(sum(stage.seconds for stage in result.provenance.stages), 3)
     run.device = _primary_device(result, item.kind)
+    run.runtime_version = result.provenance.runtime_version
     _score(item, run, result)
     return _finish(run, "completed", None, job.completed_at or now)
 
@@ -302,6 +306,65 @@ def collect(session: Session, *, organization_id: str | None = None, item_id: in
     return changed
 
 
+def rate(run: TestbenchRun, score: int | None, note: str | None) -> None:
+    """Set (or with ``score`` None clear) the manual rating of a completed run."""
+    if run.status != "completed":
+        raise api_error(409, "run_not_completed", "only a completed run can be rated")
+    run.rating = score
+    run.rating_note = (note or None) if score is not None else None
+    run.rated_at = clock.now() if score is not None else None
+
+
+def queue_reruns(
+    session: Session,
+    organization_id: str,
+    candidates: list[Candidate],
+    *,
+    item_ids: list[int] | None,
+    corrected_only: bool,
+) -> tuple[list[TestbenchRun], int]:
+    """Queue a bench run per (item, candidate of the item's kind) in the caller's write transaction.
+
+    Items are ``item_ids`` or every item of the organization (only corrected ones with
+    ``corrected_only``). A pair that already has an active run is skipped. Returns the new
+    runs and the number of skipped pairs.
+    """
+    offered = offered_candidates(session, organization_id)
+    allowed = {(e["kind"], Candidate.model_validate(e["candidate"])) for e in offered}
+    by_kind: dict[str, list[Candidate]] = {}
+    for candidate in candidates:
+        kind = kind_of(candidate)
+        if (kind, candidate) not in allowed:
+            raise api_error(422, "unavailable_candidate",
+                            f"{candidate.engine}/{candidate.model} on {candidate.accelerator} is not available")
+        by_kind.setdefault(kind, []).append(candidate)
+    query = select(TestbenchItem).where(
+        TestbenchItem.organization_id == organization_id, TestbenchItem.kind.in_(list(by_kind))
+    )
+    if item_ids is not None:
+        query = query.where(TestbenchItem.id.in_(item_ids))
+    if corrected_only:
+        query = query.where(TestbenchItem.reference_text.is_not(None))
+    items = session.exec(query.order_by(TestbenchItem.id)).all()
+    if item_ids is not None and len({item.id for item in items}) != len(set(item_ids)):
+        raise api_error(404, "item_not_found", "testbench item not found or not of a requested candidate's kind")
+    if len(items) > MAX_RERUN_ITEMS:
+        raise api_error(422, "too_many_items", f"at most {MAX_RERUN_ITEMS} items per request; pass item_ids")
+    runs = item_runs(session, [item.id for item in items])
+    created: list[TestbenchRun] = []
+    skipped = 0
+    for item in items:
+        active = {run.candidate for run in runs[item.id] if run.status in ACTIVE}
+        for candidate in by_kind[item.kind]:
+            key = candidate_json(candidate)
+            if key in active:
+                skipped += 1
+                continue
+            active.add(key)
+            created.append(queue_run(session, item, candidate, BENCH))
+    return created, skipped
+
+
 # -- views ----------------------------------------------------------------
 
 class Views:
@@ -335,6 +398,10 @@ class Views:
             "device": run.device,
             "wer": run.wer,
             "cer": run.cer,
+            "runtime_version": run.runtime_version,
+            "rating": run.rating,
+            "rating_note": run.rating_note,
+            "rated_at": jobs_routes._iso(run.rated_at),
             "created_at": jobs_routes._iso(run.created_at),
             "completed_at": jobs_routes._iso(run.completed_at),
         }
@@ -345,6 +412,10 @@ class Views:
         text = hypothesis_text(item.kind, result) if result is not None else None
         out["text"] = text
         out["warnings"] = list(result.warnings) if result is not None else []
+        out["models"] = [
+            {"stage": s.stage, "engine": s.engine, "model": s.model, "model_revision": s.model_revision}
+            for s in (result.provenance.stages if result is not None else [])
+        ]
         if alignment:
             out["alignment"] = (
                 metrics.word_alignment(item.reference_text, text, markdown=item.kind == "document")
@@ -425,54 +496,60 @@ def counts(session: Session, organization_id: str) -> dict[str, int]:
 
 
 def leaderboard(session: Session, organization_id: str) -> dict[str, Any]:
-    """Mean WER/CER/seconds per candidate over completed bench runs on corrected items.
+    """Per (candidate, runtime version): mean WER/CER/seconds and mean manual rating.
 
-    Draft runs are excluded: the reference started as the draft's output, which favours it.
-    A candidate counts once per item (its latest completed run).
+    WER/CER/seconds come from completed bench runs on corrected items; draft runs are
+    excluded there because the reference started as the draft's output, which favours it.
+    Ratings come from every rated completed run (drafts included: a manual score is not
+    biased by the reference). A (candidate, runtime version) counts once per item: its
+    latest scored run for the metrics, its latest rated run for the rating.
     """
-    corrected = {
-        item.id: item
-        for item in session.exec(
-            select(TestbenchItem).where(
+    corrected = set(
+        session.exec(
+            select(TestbenchItem.id).where(
                 TestbenchItem.organization_id == organization_id, TestbenchItem.reference_text.is_not(None)
             )
         ).all()
-    }
-    latest: dict[tuple[str, int], TestbenchRun] = {}
-    if corrected:
-        runs = session.exec(
-            select(TestbenchRun)
-            .where(
-                TestbenchRun.organization_id == organization_id,
-                TestbenchRun.role == BENCH,
-                TestbenchRun.status == "completed",
-                TestbenchRun.item_id.in_(list(corrected)),
-            )
-            .order_by(TestbenchRun.id)
-        ).all()
-        for run in runs:
-            if run.wer is not None:
-                latest[(run.candidate, run.item_id)] = run
-    grouped: dict[str, list[TestbenchRun]] = {}
-    for (candidate, _), run in latest.items():
-        grouped.setdefault(candidate, []).append(run)
+    )
+    runs = session.exec(
+        select(TestbenchRun)
+        .where(TestbenchRun.organization_id == organization_id, TestbenchRun.status == "completed")
+        .order_by(TestbenchRun.id)
+    ).all()
+    scored: dict[tuple[str, str | None, int], TestbenchRun] = {}
+    rated: dict[tuple[str, str | None, int], TestbenchRun] = {}
+    for run in runs:
+        key = (run.candidate, run.runtime_version, run.item_id)
+        if run.role == BENCH and run.item_id in corrected and run.wer is not None:
+            scored[key] = run
+        if run.rating is not None:
+            rated[key] = run
+    groups: dict[tuple[str, str | None], tuple[list[TestbenchRun], list[TestbenchRun]]] = {}
+    for (candidate, version, _), run in scored.items():
+        groups.setdefault((candidate, version), ([], []))[0].append(run)
+    for (candidate, version, _), run in rated.items():
+        groups.setdefault((candidate, version), ([], []))[1].append(run)
 
     def mean(values: list[float]) -> float | None:
         return round(sum(values) / len(values), 6) if values else None
 
     rows = []
-    for candidate, runs in grouped.items():
+    for (candidate, version), (metric_runs, rated_runs) in groups.items():
         parsed = Candidate.model_validate_json(candidate)
         rows.append({
             "kind": kind_of(parsed),
             "candidate": json.loads(candidate),
-            "items": len(runs),
-            "wer_mean": mean([r.wer for r in runs if r.wer is not None]),
-            "cer_mean": mean([r.cer for r in runs if r.cer is not None]),
-            "seconds_mean": mean([r.seconds for r in runs if r.seconds is not None]),
+            "runtime_version": version,
+            "items": len(metric_runs),
+            "wer_mean": mean([r.wer for r in metric_runs if r.wer is not None]),
+            "cer_mean": mean([r.cer for r in metric_runs if r.cer is not None]),
+            "seconds_mean": mean([r.seconds for r in metric_runs if r.seconds is not None]),
+            "rated": len(rated_runs),
+            "rating_mean": mean([float(r.rating) for r in rated_runs]),
         })
     rows.sort(key=lambda r: (r["wer_mean"] is None, r["wer_mean"] if r["wer_mean"] is not None else 0.0,
-                             r["kind"], json.dumps(r["candidate"], sort_keys=True)))
+                             -(r["rating_mean"] or 0.0), r["kind"],
+                             json.dumps(r["candidate"], sort_keys=True), r["runtime_version"] or ""))
     return {"corrected_items": len(corrected), "items": rows}
 
 
@@ -482,8 +559,12 @@ __all__ = [
     "DRAFT",
     "ITEM_STATUSES",
     "MAX_LABEL_CHARS",
+    "MAX_RATING_NOTE_CHARS",
     "MAX_REFERENCE_CHARS",
+    "MAX_RERUN_ITEMS",
     "MAX_RUN_CANDIDATES",
+    "RATING_MAX",
+    "RATING_MIN",
     "Views",
     "candidate_json",
     "collect",
@@ -496,7 +577,9 @@ __all__ = [
     "load_run_result",
     "offered_candidates",
     "purge_runs",
+    "queue_reruns",
     "queue_run",
+    "rate",
     "remove_paths",
     "rescore",
     "storage_id_of",

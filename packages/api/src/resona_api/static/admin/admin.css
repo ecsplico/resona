@@ -353,6 +353,15 @@ cds-table-row.row-selected cds-table-cell {
   }
 }
 
+.rating-select {
+  font: inherit;
+  color: var(--cds-text-primary);
+  background: var(--cds-field);
+  border: 0;
+  border-bottom: 1px solid var(--cds-border-strong);
+  padding: var(--cds-spacing-01) var(--cds-spacing-02);
+}
+
 .cell-stack {
   display: flex;
   flex-direction: column;

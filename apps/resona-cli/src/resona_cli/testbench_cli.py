@@ -1,7 +1,9 @@
-"""``resona testbench``: contribute recordings and scans to the hub testbench.
+"""``resona testbench``: feed the hub testbench and work it from the shell.
 
-Corrections, bench runs and the leaderboard live in the hub's admin UI (``/admin``,
-Testbench tab); this command only feeds the testbench and shows what it holds.
+``add`` contributes recordings and scans; ``reference`` uploads a corrected file as an
+item's ground truth; ``rerun`` benches candidates over the stored items again (e.g. after
+a worker upgrade); ``rate`` scores a run's output by hand. Word diffs and the leaderboard
+are in the hub's admin UI (``/admin``, Testbench tab).
 """
 from __future__ import annotations
 
@@ -16,8 +18,8 @@ from resona_client.client import ResonaAPIError
 from .hub import EXIT_ERROR, connect_hub, fail
 
 testbench_app = typer.Typer(
-    help="Contribute recordings and scans to the hub testbench. "
-    "Correcting references, bench runs and the leaderboard are in the admin UI (/admin).",
+    help="Contribute recordings and scans to the hub testbench, upload corrected references, "
+    "re-run candidates over stored items and rate outputs. Diffs and the leaderboard are in the admin UI (/admin).",
     no_args_is_help=True,
 )
 
@@ -106,6 +108,99 @@ def list_items(
         typer.echo(f"{i['id']}\t{i['kind']}\t{i['status']}\truns={i['run_count']}\t{i.get('label', '')}")
     if page.get("next_cursor"):
         typer.echo(f"next: resona testbench list --cursor {page['next_cursor']}", err=True)
+
+
+@testbench_app.command("reference")
+def reference(
+    item_id: int = typer.Argument(..., help="Testbench item id."),
+    path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Corrected UTF-8 file (Markdown or text)."),
+):
+    """Store a corrected file as the item's reference; every completed run is re-scored (organization admin)."""
+    client = connect_hub()
+    try:
+        item = client.testbench_set_reference_file(item_id, path)
+    except ResonaAPIError as e:
+        _api_fail(e)
+    except httpx.HTTPError as e:
+        fail(f"hub request failed: {e}")
+    typer.echo(f"{item['id']}\t{item['status']}\treference: {len(item.get('reference') or '')} characters")
+
+
+def _parse_candidate(raw: str) -> dict[str, str]:
+    """``engine/model@accelerator[#ocr_engine]`` -> candidate mapping."""
+    rest, _, ocr = raw.partition("#")
+    head, at, accelerator = rest.rpartition("@")
+    engine, slash, model = head.partition("/")
+    if not (at and slash and engine and model and accelerator):
+        fail(f"invalid candidate {raw!r}: expected engine/model@accelerator[#ocr_engine]")
+    candidate = {"engine": engine, "model": model, "accelerator": accelerator}
+    if ocr:
+        candidate["ocr_engine"] = ocr
+    return candidate
+
+
+def _candidate_label(c: dict[str, Any]) -> str:
+    label = f"{c['engine']}/{c['model']}@{c['accelerator']}"
+    return f"{label}#{c['ocr_engine']}" if c.get("ocr_engine") else label
+
+
+@testbench_app.command("rerun")
+def rerun(
+    candidates: list[str] = typer.Option(
+        [], "--candidate", "-c",
+        help="engine/model@accelerator[#ocr_engine], repeatable (default: every offered candidate).",
+    ),
+    items: list[int] = typer.Option([], "--item", "-i", help="Item id, repeatable (default: all items)."),
+    include_uncorrected: bool = typer.Option(
+        False, "--include-uncorrected", help="Also run items without a reference (no metrics, rating only).",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print the created runs as JSON."),
+):
+    """Bench candidates over the stored items again, e.g. after an engine upgrade (organization admin).
+
+    Each candidate runs on the items of its kind; results keep the worker's release
+    (runtime_version), so the leaderboard shows old and new releases side by side.
+    """
+    client = connect_hub()
+    try:
+        if candidates:
+            chosen = [_parse_candidate(c) for c in candidates]
+        else:
+            chosen = [e["candidate"] for e in client.testbench_candidates()["items"]]
+            if not chosen:
+                fail("no candidate is offered: no approved private worker has tested one")
+        out = client.testbench_rerun(chosen, item_ids=items or None, corrected_only=not include_uncorrected)
+    except ResonaAPIError as e:
+        _api_fail(e)
+    except httpx.HTTPError as e:
+        fail(f"hub request failed: {e}")
+    if as_json:
+        typer.echo(json.dumps(out, ensure_ascii=False, indent=2))
+        return
+    for run in out["items"]:
+        typer.echo(f"{run['item_id']}\t{run['id']}\t{run['status']}\t{_candidate_label(run['candidate'])}")
+    typer.echo(f"queued: {len(out['items'])}  skipped (already active): {out['skipped']}", err=True)
+
+
+@testbench_app.command("rate")
+def rate(
+    item_id: int = typer.Argument(..., help="Testbench item id."),
+    run_id: int = typer.Argument(..., help="Run id of that item."),
+    score: Optional[int] = typer.Argument(None, min=1, max=5, help="1 (unusable) .. 5 (perfect); omit with --clear."),
+    note: Optional[str] = typer.Option(None, "--note", help="What was good or wrong."),
+    clear: bool = typer.Option(False, "--clear", help="Remove the rating."),
+):
+    """Rate how good a completed run's output is (organization admin)."""
+    if clear == (score is not None):
+        fail("give a score 1-5, or --clear")
+    client = connect_hub()
+    try:
+        run = client.testbench_rate_run(item_id, run_id, None if clear else score, note)
+    except ResonaAPIError as e:
+        _api_fail(e)
+    except httpx.HTTPError as e:
+        fail(f"hub request failed: {e}")
+    typer.echo(f"{run['id']}\trating: {run['rating'] if run['rating'] is not None else '-'}")
 
 
 @testbench_app.command("status")

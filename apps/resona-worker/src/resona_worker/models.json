@@ -17,7 +17,7 @@
   {
     "engine": "docling",
     "model": "docling-standard",
-    "revision": "docling-2.129.0"
+    "revision": "docling-2.158.0"
   },
   {
     "engine": "docling-layout",

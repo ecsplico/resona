@@ -25,7 +25,7 @@ DocumentPipeline = Literal["standard"]
 DEFAULT_OCR_ENGINE: OcrEngine = "ocrmac"
 # Only RapidOCR exposes a recognition-confidence threshold (Docling ``RapidOcrOptions.text_score``).
 _CONFIDENCE_OCR_ENGINES = frozenset({"rapidocr"})
-# Languages the pinned rapidocr wheel (3.9.2) serves offline: all share its bundled multilingual
+# Languages the pinned rapidocr wheel (3.10.1) serves offline: all share its bundled multilingual
 # PP-OCRv6 recognizer. Korean needs a PP-OCRv5 recognizer downloaded on first use, which a job never does.
 _RAPIDOCR_LANGUAGES = frozenset({"de", "en", "fr", "it", "es"})
 

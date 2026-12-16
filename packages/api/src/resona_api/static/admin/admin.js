@@ -2441,6 +2441,77 @@ function saveReference(trigger) {
   }).then(updateSaveButton);
 }
 
+// Reads a corrected Markdown/text file into the reference field; saving stays explicit.
+async function loadReferenceFile(file) {
+  if (!file || tb.openId === null) {
+    return;
+  }
+  const text = (await file.text()).replace(/^\uFEFF/, "");
+  if (text.trim() === "") {
+    showError(new ApiError(0, "invalid_reference", "The file is empty."));
+    return;
+  }
+  $("tb-reference").value = text;
+  tb.dirty = true;
+  updateSaveButton();
+  toast("File loaded", file.name + ": check the text, then save it as reference.");
+}
+
+function rateRun(entry, value) {
+  const id = tb.openId;
+  if (id === null) {
+    return Promise.resolve();
+  }
+  const score = value === "" ? null : Number(value);
+  return tbAction(null, async () => {
+    await api("PUT", itemPath(id) + "/runs/" + encodeURIComponent(entry.id) + "/rating", { score: score, note: entry.rating_note || null });
+    if (id === tb.openId) {
+      await refreshDetail();
+    }
+  });
+}
+
+function ratingCell(r) {
+  if (r.status !== "completed") {
+    return dash();
+  }
+  const select = h(
+    "select",
+    {
+      class: "rating-select",
+      "aria-label": "Rating of run " + r.id,
+      title: r.rating_note || "1 = unusable … 5 = perfect",
+      onchange: (event) => rateRun(r, event.currentTarget.value),
+    },
+    h("option", { value: "" }, "–"),
+    ...[1, 2, 3, 4, 5].map((n) => h("option", { value: String(n) }, String(n)))
+  );
+  select.value = isBlank(r.rating) ? "" : String(r.rating);
+  return select;
+}
+
+async function rerunAll(trigger) {
+  const confirmed = await confirmAction({
+    title: "Re-run every candidate?",
+    message: "Each offered candidate runs once more on every corrected item of its kind. Runs already queued for an item are skipped. The leaderboard keeps old and new worker releases apart.",
+    confirmLabel: "Queue runs",
+    dismissLabel: "Go back",
+  });
+  if (!confirmed) {
+    return;
+  }
+  await tbAction(trigger, async () => {
+    const offered = (await api("GET", TESTBENCH_API + "/candidates")) || {};
+    const candidates = (offered.items || []).map((entry) => entry.candidate);
+    if (!candidates.length) {
+      showError(new ApiError(0, "no_candidates", "No approved private worker has tested a candidate yet."));
+      return;
+    }
+    const out = (await api("POST", TESTBENCH_API + "/runs", { candidates: candidates })) || {};
+    toast("Runs queued", (out.items || []).length + " queued, " + (out.skipped || 0) + " already active.");
+  });
+}
+
 async function deleteItem(trigger, id) {
   if (id === null || id === undefined) {
     return;
@@ -2702,6 +2773,8 @@ const runsTable = dataTable({
     { key: "seconds", header: "Seconds", secondary: true, sort: (r) => (isBlank(r.seconds) ? Infinity : Number(r.seconds)), render: (r) => (isBlank(r.seconds) ? "" : num(Number(r.seconds).toFixed(1))) },
     { key: "wer", header: "WER", sort: (r) => (isBlank(r.wer) ? Infinity : Number(r.wer)), render: (r) => num(percent(r.wer)) },
     { key: "cer", header: "CER", secondary: true, sort: (r) => (isBlank(r.cer) ? Infinity : Number(r.cer)), render: (r) => num(percent(r.cer)) },
+    { key: "runtime_version", header: "Release", secondary: true, sort: (r) => r.runtime_version || "", render: (r) => mono(r.runtime_version) },
+    { key: "rating", header: "Rating", sort: (r) => (isBlank(r.rating) ? -Infinity : Number(r.rating)), render: ratingCell },
     {
       key: "status",
       header: "Status",
@@ -2916,12 +2989,19 @@ function leaderboardTable(kind, title, empty) {
     size: "sm",
     columns: [
       { key: "candidate", header: "Candidate", sort: (e) => formatCandidate(e.candidate), render: (e) => mono(formatCandidate(e.candidate)) },
+      { key: "runtime_version", header: "Release", sort: (e) => e.runtime_version || "", render: (e) => mono(e.runtime_version) },
       { key: "items", header: "Items (n)", sort: (e) => Number(e.items) || 0, render: (e) => num(e.items) },
       { key: "wer_mean", header: "WER mean", sort: sortable("wer_mean"), render: metric("wer_mean", (v) => (v * 100).toFixed(1) + " %") },
       { key: "cer_mean", header: "CER mean", sort: sortable("cer_mean"), render: metric("cer_mean", (v) => (v * 100).toFixed(1) + " %") },
       { key: "seconds_mean", header: "Mean seconds", secondary: true, sort: sortable("seconds_mean"), render: metric("seconds_mean", (v) => v.toFixed(1)) },
+      {
+        key: "rating_mean",
+        header: "Rating (rated)",
+        sort: (e) => (isBlank(e.rating_mean) ? Infinity : -Number(e.rating_mean)),
+        render: (e) => (isBlank(e.rating_mean) ? dash() : num(Number(e.rating_mean).toFixed(1) + " (" + e.rated + ")")),
+      },
     ],
-    rowId: (e) => capabilityKey(e.candidate),
+    rowId: (e) => capabilityKey(e.candidate) + "|" + (e.runtime_version || ""),
     onRefresh: () => {
       const seq = state.seq;
       loadLeaderboard(seq).catch(report);
@@ -2999,6 +3079,14 @@ function wireTestbench() {
     updateSaveButton();
   });
   $("tb-save-reference").addEventListener("click", (event) => saveReference(event.currentTarget));
+  $("tb-load-reference").addEventListener("click", () => $("tb-reference-file").click());
+  $("tb-reference-file").addEventListener("change", (event) => {
+    const input = event.currentTarget;
+    const file = input.files && input.files[0];
+    input.value = "";
+    loadReferenceFile(file).catch(report);
+  });
+  $("tb-rerun-all").addEventListener("click", (event) => rerunAll(event.currentTarget));
   $("tb-run").addEventListener("click", (event) => runSelected(event.currentTarget));
   $("tb-candidates-refresh").addEventListener("click", (event) => {
     if (tb.openId !== null) {
