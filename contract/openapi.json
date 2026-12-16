@@ -2091,7 +2091,7 @@
   },
   "info": {
     "title": "resona-api",
-    "version": "0.2.8"
+    "version": "0.2.9"
   },
   "openapi": "3.1.0",
   "paths": {
