@@ -519,6 +519,44 @@ def _v10_webhook_deliveries(conn: sqlite3.Connection) -> AfterCommit | None:
     return None
 
 
+# ── migration 11: testbench run release and manual rating ──────────────
+#
+# ``runtime_version`` separates runs of one candidate before and after an engine
+# upgrade; ``rating``/``rating_note``/``rated_at`` hold an org admin's manual score.
+# Completed runs captured before this migration get their runtime version from the
+# result file they already keep (unreadable files leave it NULL).
+
+_V11_RUN_COLUMNS = {
+    "runtime_version": "VARCHAR",
+    "rating": "INTEGER",
+    "rating_note": "TEXT",
+    "rated_at": "DATETIME",
+}
+
+
+def _v11_testbench_run_release_rating(conn: sqlite3.Connection) -> AfterCommit | None:
+    present = {r[1] for r in conn.execute("PRAGMA table_info(testbenchrun)")}
+    for column, sql_type in _V11_RUN_COLUMNS.items():
+        if column not in present:
+            conn.execute(f"ALTER TABLE testbenchrun ADD COLUMN {column} {sql_type}")
+    missing = set(_V11_RUN_COLUMNS) - {r[1] for r in conn.execute("PRAGMA table_info(testbenchrun)")}
+    if missing:
+        raise SchemaError(f"migration 11 did not add testbenchrun columns: {sorted(missing)}")
+    rows = conn.execute(
+        "SELECT r.id, o.storage_id FROM testbenchrun r JOIN organization o ON o.id = r.organization_id "
+        "WHERE r.status = 'completed' AND r.runtime_version IS NULL"
+    ).fetchall()
+    for run_id, storage_id in rows:
+        try:
+            raw = storage.testbench_run_path(storage_id, run_id).read_bytes()
+            version = JobResult.model_validate_json(raw).provenance.runtime_version
+        except (OSError, ValueError):
+            continue
+        if version:
+            conn.execute("UPDATE testbenchrun SET runtime_version = ? WHERE id = ?", (version, run_id))
+    return None
+
+
 # Ordered. Append new migrations; never reorder or edit shipped ones.
 MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (1, _v1_identity_settings_jobs),
@@ -531,6 +569,7 @@ MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (8, _v8_worker_features),
     (9, _v9_webhook_endpoints),
     (10, _v10_webhook_deliveries),
+    (11, _v11_testbench_run_release_rating),
 ]
 
 TARGET_VERSION: int = MIGRATIONS[-1][0]

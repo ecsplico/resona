@@ -355,6 +355,46 @@ def test_v9_database_gains_job_webhooks_and_the_outbox(legacy_db, monkeypatch):
     }
 
 
+def test_v10_database_gains_testbench_run_release_from_kept_results(legacy_db, monkeypatch, tmp_path):
+    from resona_api import storage
+
+    monkeypatch.setenv("RESONA_BOOTSTRAP_ORGANIZATION_ID", "bootstrap-org")
+    monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS[:10])
+    monkeypatch.setattr(schema, "TARGET_VERSION", 10)
+    migrate(_engine_for(legacy_db))
+    monkeypatch.undo()
+    raw = sqlite3.connect(legacy_db)  # a v10 hub's run table had none of the new columns
+    for column in ("runtime_version", "rating", "rating_note", "rated_at"):
+        raw.execute(f"ALTER TABLE testbenchrun DROP COLUMN {column}")
+    storage_id = raw.execute("SELECT storage_id FROM organization WHERE id = 'bootstrap-org'").fetchone()[0]
+    raw.execute(
+        "INSERT INTO testbenchitem (id, organization_id, kind, language, label, content_type, size, sha256,"
+        " created_by_credential_id, created_at)"
+        " VALUES (1, 'bootstrap-org', 'audio', 'de', '', 'audio/wav', 1, 'x', 'cred', '2031-01-01 00:00:00')"
+    )
+    for run_id, status in ((1, "completed"), (2, "completed"), (3, "queued")):
+        raw.execute(
+            "INSERT INTO testbenchrun (id, item_id, organization_id, role, candidate, status, created_at)"
+            " VALUES (?, 1, 'bootstrap-org', 'bench', '{}', ?, '2031-01-01 00:00:00')",
+            (run_id, status),
+        )
+    raw.commit()
+    raw.close()
+    storage.write_bytes_atomic(storage.testbench_run_path(storage_id, 1), json.dumps({
+        "schema_version": 1, "kind": "audio", "raw_text": "x", "markdown": "x",
+        "provenance": {"runtime_version": "0.2.8"},
+    }).encode())  # run 2 has no readable result file
+
+    migrate(_engine_for(legacy_db))
+
+    raw = sqlite3.connect(legacy_db)
+    versions = [r[0] for r in raw.execute("SELECT version FROM schema_version ORDER BY version")]
+    runs = raw.execute("SELECT id, runtime_version, rating FROM testbenchrun ORDER BY id").fetchall()
+    raw.close()
+    assert versions == list(range(1, schema.TARGET_VERSION + 1)) and schema.TARGET_VERSION >= 11
+    assert runs == [(1, "0.2.8", None), (2, None, None), (3, None, None)]
+
+
 def test_fresh_database_has_the_unique_webhook_name_index(tmp_path):
     path = tmp_path / "fresh.db"
     migrate(_engine_for(path))

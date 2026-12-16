@@ -58,6 +58,25 @@ class RunsBody(BaseModel):
     candidates: list[Candidate] = Field(min_length=1, max_length=testbench.MAX_RUN_CANDIDATES)
 
 
+class RerunBody(BaseModel):
+    """Bench runs over many items: ``item_ids``, else every (corrected, by default) item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidates: list[Candidate] = Field(min_length=1, max_length=testbench.MAX_RUN_CANDIDATES)
+    item_ids: Optional[list[int]] = Field(default=None, min_length=1, max_length=testbench.MAX_RERUN_ITEMS)
+    corrected_only: bool = True
+
+
+class RatingBody(BaseModel):
+    """A manual score of a run's output; ``score`` null clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    score: Optional[int] = Field(ge=testbench.RATING_MIN, le=testbench.RATING_MAX)
+    note: Optional[str] = Field(default=None, max_length=testbench.MAX_RATING_NOTE_CHARS)
+
+
 def _require_enabled(session: Session, organization_id: str) -> None:
     if not testbench.testbench_enabled(session, organization_id):
         raise api_error(403, "testbench_disabled", DISABLED_MESSAGE)
@@ -275,6 +294,21 @@ def get_item_file(
     )
 
 
+def _save_reference(session: Session, organization_id: str, item_id: int, text: str) -> dict[str, Any]:
+    if not text.strip():
+        raise api_error(422, "invalid_reference", "reference text must not be blank")
+    _owned_item(session, organization_id, item_id)
+    testbench.collect(session, organization_id=organization_id, item_id=item_id)
+    with _immediate(session):
+        item = _owned_item(session, organization_id, item_id)
+        item.reference_text = text
+        item.reference_set_at = clock.now()
+        session.add(item)
+        testbench.rescore(session, item, testbench.storage_id_of(session, item.organization_id))
+    session.refresh(item)
+    return _item_detail(session, item)
+
+
 @router.put("/items/{item_id}/reference")
 def put_reference(
     item_id: int,
@@ -283,18 +317,45 @@ def put_reference(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Save the corrected text as the item's reference and re-score every completed run against it."""
-    if not body.text.strip():
-        raise api_error(422, "invalid_reference", "reference text must not be blank")
-    _owned_item(session, principal.organization_id, item_id)
-    testbench.collect(session, organization_id=principal.organization_id, item_id=item_id)
-    with _immediate(session):
-        item = _owned_item(session, principal.organization_id, item_id)
-        item.reference_text = body.text
-        item.reference_set_at = clock.now()
-        session.add(item)
-        testbench.rescore(session, item, testbench.storage_id_of(session, item.organization_id))
-    session.refresh(item)
-    return _item_detail(session, item)
+    return _save_reference(session, principal.organization_id, item_id, body.text)
+
+
+# UTF-8 needs at most 4 bytes per character.
+_MAX_REFERENCE_BYTES = testbench.MAX_REFERENCE_CHARS * 4
+
+
+def _reference_from_file(organization_id: str, item_id: int, raw: bytes) -> dict[str, Any]:
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise api_error(422, "invalid_reference", "the corrected file must be UTF-8 text") from None
+    if "\x00" in text:
+        raise api_error(422, "invalid_reference", "the corrected file must be text without NUL characters")
+    if len(text) > testbench.MAX_REFERENCE_CHARS:
+        raise api_error(422, "invalid_reference",
+                        f"reference must be at most {testbench.MAX_REFERENCE_CHARS} characters")
+    with Session(engine) as session:
+        return _save_reference(session, organization_id, item_id, text)
+
+
+@router.put("/items/{item_id}/reference/file")
+async def put_reference_file(
+    item_id: int,
+    request: Request,
+    principal: Principal = Depends(curator),
+) -> dict[str, Any]:
+    """Save a corrected file (raw UTF-8 body, e.g. Markdown or plain text) as the item's reference.
+
+    Same effect as ``PUT /items/{id}/reference``: every completed run is re-scored against it.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > _MAX_REFERENCE_BYTES:
+            raise api_error(413, "too_large", "the corrected file is too large")
+        chunks.append(chunk)
+    return await run_in_threadpool(_reference_from_file, principal.organization_id, item_id, b"".join(chunks))
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -365,6 +426,50 @@ def get_run(
     session.refresh(item)
     run = _owned_run(session, item, run_id)
     return testbench.Views(session, principal.organization_id).run_detail(item, run)
+
+
+@router.put("/items/{item_id}/runs/{run_id}/rating")
+def put_rating(
+    item_id: int,
+    run_id: int,
+    body: RatingBody,
+    principal: Principal = Depends(curator),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Score how good a completed run's output is (1 = unusable … 5 = perfect), with an optional note."""
+    item = _owned_item(session, principal.organization_id, item_id)
+    _owned_run(session, item, run_id)
+    testbench.collect(session, organization_id=principal.organization_id, item_id=item.id)
+    note = body.note.strip() if body.note is not None else None
+    with _immediate(session):
+        item = _owned_item(session, principal.organization_id, item_id)
+        run = _owned_run(session, item, run_id)
+        testbench.rate(run, body.score, note)
+        session.add(run)
+    session.refresh(run)
+    return testbench.Views(session, principal.organization_id).run_summary(run)
+
+
+@router.post("/runs", status_code=201)
+def create_reruns(
+    body: RerunBody,
+    principal: Principal = Depends(curator),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Queue bench runs of the given candidates over many stored items at once, e.g. after a
+    worker upgrade: each candidate runs on the items of its kind. Pairs with an active run are
+    skipped."""
+    # Settle finished jobs first, so a run that is already done does not count as active.
+    testbench.collect(session, organization_id=principal.organization_id)
+    with _immediate(session):
+        created, skipped = testbench.queue_reruns(
+            session, principal.organization_id, body.candidates,
+            item_ids=body.item_ids, corrected_only=body.corrected_only,
+        )
+        run_ids = [run.id for run in created]
+    views = testbench.Views(session, principal.organization_id)
+    runs = [session.get(TestbenchRun, run_id) for run_id in run_ids]
+    return {"items": [{"item_id": run.item_id, **views.run_summary(run)} for run in runs], "skipped": skipped}
 
 
 @router.delete("/items/{item_id}/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)

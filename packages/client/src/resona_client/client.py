@@ -809,6 +809,39 @@ class ResonaClient:
             "PUT", f"/v1/testbench/items/{item_id}/reference", json={"text": text},
         ).json()
 
+    def testbench_set_reference_file(self, item_id: int, path: "Path | str") -> dict:
+        """Upload a corrected UTF-8 file (Markdown or text) as the item's reference and re-score its runs.
+
+        PUT /v1/testbench/items/{id}/reference/file (org_admin)
+        """
+        return self._send(
+            "PUT", f"/v1/testbench/items/{item_id}/reference/file",
+            content=Path(path).read_bytes(), headers={"Content-Type": "text/plain; charset=utf-8"},
+        ).json()
+
+    def testbench_rate_run(self, item_id: int, run_id: int, score: Optional[int], note: Optional[str] = None) -> dict:
+        """Rate a completed run's output 1-5 (``None`` clears it). PUT /v1/testbench/items/{id}/runs/{run_id}/rating (org_admin)"""
+        return self._send(
+            "PUT", f"/v1/testbench/items/{item_id}/runs/{run_id}/rating",
+            json={"score": score, "note": note},
+        ).json()
+
+    def testbench_rerun(
+        self,
+        candidates: list[Mapping[str, Any]],
+        *,
+        item_ids: Optional[list[int]] = None,
+        corrected_only: bool = True,
+    ) -> dict:
+        """Queue bench runs of ``candidates`` over many stored items (all corrected ones by default).
+
+        POST /v1/testbench/runs (org_admin) -> ``{items: [run], skipped}``
+        """
+        body: dict[str, Any] = {"candidates": [dict(c) for c in candidates], "corrected_only": corrected_only}
+        if item_ids is not None:
+            body["item_ids"] = item_ids
+        return self._send("POST", "/v1/testbench/runs", json=body).json()
+
     def testbench_delete_item(self, item_id: int) -> None:
         """Delete an item, its files and its runs. DELETE /v1/testbench/items/{id} (org_admin)"""
         self._send("DELETE", f"/v1/testbench/items/{item_id}")

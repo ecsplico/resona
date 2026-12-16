@@ -718,6 +718,30 @@ def test_testbench_reference_run_and_delete(client):
 
 
 @respx.mock
+def test_testbench_reference_file_rating_and_rerun(client, tmp_path):
+    corrected = tmp_path / "item.md"
+    corrected.write_text("Hallo Welt\n", encoding="utf-8")
+    ref = respx.put(f"{BASE}/v1/testbench/items/3/reference/file").mock(
+        return_value=httpx.Response(200, json={"id": 3, "reference": "Hallo Welt\n"}))
+    rating = respx.put(f"{BASE}/v1/testbench/items/3/runs/9/rating").mock(
+        return_value=httpx.Response(200, json={"id": 9, "rating": 4}))
+    rerun = respx.post(f"{BASE}/v1/testbench/runs").mock(
+        return_value=httpx.Response(201, json={"items": [], "skipped": 0}))
+    cand = {"engine": "docling", "model": "docling-standard", "accelerator": "cpu", "ocr_engine": "rapidocr"}
+
+    client.testbench_set_reference_file(3, corrected)
+    assert ref.calls.last.request.content == "Hallo Welt\n".encode()
+    client.testbench_rate_run(3, 9, 4, "gut")
+    assert json.loads(rating.calls.last.request.content) == {"score": 4, "note": "gut"}
+    client.testbench_rerun([cand])
+    assert json.loads(rerun.calls.last.request.content) == {"candidates": [cand], "corrected_only": True}
+    client.testbench_rerun([cand], item_ids=[1, 2], corrected_only=False)
+    assert json.loads(rerun.calls.last.request.content) == {
+        "candidates": [cand], "corrected_only": False, "item_ids": [1, 2],
+    }
+
+
+@respx.mock
 def test_testbench_read_routes(client):
     respx.get(f"{BASE}/v1/testbench/status").mock(return_value=httpx.Response(200, json={"enabled": True}))
     respx.get(f"{BASE}/v1/testbench/candidates").mock(return_value=httpx.Response(200, json={"items": []}))
