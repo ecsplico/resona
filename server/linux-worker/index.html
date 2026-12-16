@@ -3247,7 +3247,7 @@
 <div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>asr     whisper              large-v3@e5b1a55b…                              cuda  8962 MiB
 <a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>layout  docling-layout       docling-project/docling-layout-heron@8f39ad3c…  cuda   575 MiB
 <a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>layout  docling-tableformer  docling-project/docling-models@fc0f2d45…        cuda   575 MiB
-<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>ocr     rapidocr             rapidocr-ppocr@3.9.2                            cpu
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>ocr     rapidocr             rapidocr-ppocr@3.10.1                           cpu
 </code></pre></div>
 <h2 id="silence">Silence<a class="headerlink" href="#silence" title="Permanent link">&para;</a></h2>
 <p>openai-whisper has no voice-activity filter of its own and turns noise into text such as "Vielen Dank.". The engine applies faster-whisper's bundled Silero VAD when the job's <code>vad_filter</code> option is set (the default): only detected speech is decoded, and audio without speech gives an empty transcript.</p>
