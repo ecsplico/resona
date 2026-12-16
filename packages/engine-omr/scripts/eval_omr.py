@@ -155,7 +155,7 @@ def _probability(report: Report, p: dict[str, float], truth: Truth) -> None:
 
 def rescore(samples: list[Sample], calibration: Calibration, options: OmrOptions) -> list[Sample]:
     """Recompute ``p``/state/value of the choice fields from their measured ink (convert's
-    per-page baseline and threshold, from the rounded ink in the result)."""
+    per-page blank baseline and threshold, from the rounded ink in the result)."""
     out = []
     for sample in samples:
         pages: dict[tuple[str, int], list[str]] = {}
@@ -165,9 +165,7 @@ def rescore(samples: list[Sample], calibration: Calibration, options: OmrOptions
         fields = dict(sample.fields)
         for keys in pages.values():
             inks = [np.array(list(sample.fields[k]["ink"].values())) for k in keys]
-            baseline = float(np.median(np.concatenate(inks)))
-            excess = [np.maximum(0.0, values - baseline) for values in inks]
-            threshold = score.page_threshold(excess, calibration)
+            _, excess, threshold = score.page_excess(inks, [BLANK_KEY in sample.fields[k]["p"] for k in keys], calibration)
             for key, extra in zip(keys, excess):
                 f = sample.fields[key]
                 names = list(f["ink"])
