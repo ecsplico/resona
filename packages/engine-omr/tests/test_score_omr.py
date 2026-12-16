@@ -11,10 +11,8 @@ def test_page_with_most_boxes_crossed_keeps_its_marks():
     """Four two-option fields, three crossed: the median of all cells is a mark, the empty
     options are not."""
     inks = [np.array([0.30, 0.01]), np.array([0.02, 0.28]), np.array([0.31, 0.02]), np.array([0.01, 0.0])]
-    baseline = score.blank_baseline(inks, [True] * 4, CALIBRATION)
+    baseline, excess, threshold = score.page_excess(inks, [True] * 4, CALIBRATION)
     assert baseline < 0.03
-    excess = [np.maximum(0.0, v - baseline) for v in inks]
-    threshold = score.page_threshold(excess, CALIBRATION)
     states = [
         score.single_state(score.single_choice(["a", "b"], e, threshold, CALIBRATION), weak_below=0.8, multiple_above=0.5)
         for e in excess

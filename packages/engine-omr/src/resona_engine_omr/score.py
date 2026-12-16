@@ -43,6 +43,16 @@ def blank_baseline(inks: Sequence[np.ndarray], single: Sequence[bool], calibrati
     return min(float(np.median(cells)), float(calibration["baseline_max"])) if len(cells) else 0.0
 
 
+def page_excess(
+    inks: Sequence[np.ndarray], single: Sequence[bool], calibration: Calibration,
+) -> tuple[float, list[np.ndarray], float]:
+    """Blank baseline, baseline-corrected option ink per field and ink threshold of one page
+    (one place for the engine and the eval's rescoring)."""
+    baseline = blank_baseline(inks, single, calibration)
+    excess = [np.maximum(0.0, values - baseline) for values in inks]
+    return baseline, excess, page_threshold(excess, calibration)
+
+
 def page_threshold(excess: Sequence[np.ndarray], calibration: Calibration) -> float:
     """Ink threshold of a page from each choice field's baseline-corrected option ink."""
     low, high = float(calibration["threshold_min"]), float(calibration["threshold_max"])

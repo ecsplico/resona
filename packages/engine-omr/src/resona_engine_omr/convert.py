@@ -204,9 +204,7 @@ def _read_page(
     for f in choice:
         per_field.append(fractions[start:start + len(f.options)])
         start += len(f.options)
-    baseline = score.blank_baseline(per_field, [f.select == "single" for f in choice], cal)
-    excess = [np.maximum(0.0, values - baseline) for values in per_field]
-    threshold = score.page_threshold(excess, cal)
+    baseline, excess, threshold = score.page_excess(per_field, [f.select == "single" for f in choice], cal)
 
     out: dict[str, FieldResult] = {}
     for f, values, extra in zip(choice, per_field, excess):

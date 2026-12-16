@@ -165,9 +165,7 @@ def rescore(samples: list[Sample], calibration: Calibration, options: OmrOptions
         fields = dict(sample.fields)
         for keys in pages.values():
             inks = [np.array(list(sample.fields[k]["ink"].values())) for k in keys]
-            baseline = score.blank_baseline(inks, [BLANK_KEY in sample.fields[k]["p"] for k in keys], calibration)
-            excess = [np.maximum(0.0, values - baseline) for values in inks]
-            threshold = score.page_threshold(excess, calibration)
+            _, excess, threshold = score.page_excess(inks, [BLANK_KEY in sample.fields[k]["p"] for k in keys], calibration)
             for key, extra in zip(keys, excess):
                 f = sample.fields[key]
                 names = list(f["ink"])
