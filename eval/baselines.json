@@ -4,13 +4,13 @@
     "cloud-deepgram/cloud": {
       "execution_profile": "cloud-deepgram",
       "platform": "cloud",
-      "revision": 1,
-      "evaluation_id": 30,
-      "promoted_at": "2026-11-20T10:48:14+00:00",
+      "revision": 2,
+      "evaluation_id": 34,
+      "promoted_at": "2026-12-16T21:18:36+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
@@ -38,8 +38,8 @@
           "cer": 0.0
         },
         "de-numbers": {
-          "wer": 0.1364,
-          "cer": 0.2381
+          "wer": 0.0909,
+          "cer": 0.1048
         },
         "silence": {
           "silence_insertions": 0
@@ -63,13 +63,13 @@
     "cpu-private/cpu": {
       "execution_profile": "cpu-private",
       "platform": "cpu",
-      "revision": 4,
-      "evaluation_id": 27,
-      "promoted_at": "2026-11-16T21:51:13+00:00",
+      "revision": 5,
+      "evaluation_id": 33,
+      "promoted_at": "2026-12-16T21:18:36+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
@@ -108,7 +108,7 @@
           "stage": "ocr",
           "engine": "rapidocr",
           "model": "rapidocr-ppocr",
-          "revision": "3.9.2",
+          "revision": "3.10.1",
           "accelerator": "cpu"
         }
       ],
@@ -180,13 +180,13 @@
     "linux-cuda/linux-cuda": {
       "execution_profile": "linux-cuda",
       "platform": "linux-cuda",
-      "revision": 5,
-      "evaluation_id": 25,
-      "promoted_at": "2026-11-16T21:50:02+00:00",
+      "revision": 6,
+      "evaluation_id": 31,
+      "promoted_at": "2026-12-16T21:16:31+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
@@ -225,7 +225,7 @@
           "stage": "ocr",
           "engine": "rapidocr",
           "model": "rapidocr-ppocr",
-          "revision": "3.9.2",
+          "revision": "3.10.1",
           "accelerator": "cpu"
         }
       ],
@@ -297,13 +297,13 @@
     "mac-private/mac-metal": {
       "execution_profile": "mac-private",
       "platform": "mac-metal",
-      "revision": 7,
-      "evaluation_id": 28,
-      "promoted_at": "2026-11-16T22:03:38+00:00",
+      "revision": 8,
+      "evaluation_id": 35,
+      "promoted_at": "2026-12-16T21:25:49+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
@@ -414,13 +414,13 @@
     "private-auto/linux-cuda": {
       "execution_profile": "private-auto",
       "platform": "linux-cuda",
-      "revision": 5,
-      "evaluation_id": 26,
-      "promoted_at": "2026-11-16T21:50:02+00:00",
+      "revision": 6,
+      "evaluation_id": 32,
+      "promoted_at": "2026-12-16T21:16:32+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
@@ -459,7 +459,7 @@
           "stage": "ocr",
           "engine": "rapidocr",
           "model": "rapidocr-ppocr",
-          "revision": "3.9.2",
+          "revision": "3.10.1",
           "accelerator": "cpu"
         }
       ],
@@ -531,13 +531,13 @@
     "private-auto/mac-metal": {
       "execution_profile": "private-auto",
       "platform": "mac-metal",
-      "revision": 7,
-      "evaluation_id": 29,
-      "promoted_at": "2026-11-16T22:03:38+00:00",
+      "revision": 8,
+      "evaluation_id": 36,
+      "promoted_at": "2026-12-16T21:25:49+00:00",
       "corpus_sha256": "2b297b84966a72d9a945297bb8bafc08b6182d77aebb9be4d1de84a2359585a3",
-      "release_id": "0.2.7",
+      "release_id": "0.2.8",
       "runtime_versions": [
-        "0.2.7"
+        "0.2.8"
       ],
       "normalization": {
         "audio": "text-v1",
