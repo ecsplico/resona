@@ -125,7 +125,7 @@ stored in `hub_job_id`), polled, and written back (recordings → `transcripts` 
 result `markdown`; documents → `markdown` + `pages`), then the hub job is deleted. Same
 state machine and German error messages as the standalone `localProcessor.ts`. Env:
 `RESONA_API_URL`, `RESONA_API_KEY` (required hub client token), `WORKER_ENGINE` (empty =
-hub default), `WORKER_POLL_INTERVAL`, `WORKER_BATCH`, `WORKER_STALE_MINUTES`. Build/run
+hub default), `WORKER_POLL_INTERVAL`, `WORKER_BATCH`, `WORKER_STALE_MINUTES`, `WORKER_TITLE_PROFILE` (default `title-de`, empty = rule titles only). Build/run
 it via `docker compose` (the `project-worker` service). A derived title (`title_auto`) is
 best effort: a failed title write is logged (no text) and never marks the row `error`.
 
@@ -317,6 +317,9 @@ of a start is due + 2 h. Runbook: `docs/server/pwa-backups.md`.
   (Prompt API `LanguageModel`, desktop Chrome) reports `available` for `de`, `refineTitle()`
   turns the text into a short formulated title (`acceptRefinedTitle`: one line, ≤ 60 chars /
   8 words, not cut off, Latin script, no English or Romance function words; else `null`).
+  It reads up to 4000 chars, the hub job up to 12000; a longer text goes as excerpts of
+  start, middle and end (`excerptForTitle`, `app/utils/titleExcerpt.ts`), so the title
+  names what the whole dictation is about.
   Once per recording, never with a calendar preset: when the final text reaches
   `DEVICE_REFINE_MIN_WORDS` (40), else after stop from `TITLE_REFINE_MIN_WORDS` (6) meaningful
   words. `create()` is only called in state `available`, so nothing is ever downloaded here;
@@ -324,8 +327,8 @@ of a start is due + 2 h. Runbook: `docs/server/pwa-backups.md`.
   model runs in the browser outside the page thread (not exposed in Web Workers), the page only
   awaits it, so capture and live transcript keep running. Only when it gives no title,
   `useTitleJob().suggestTitleRemote` (hub `kind:"text"`
-  job, profile `title-de` = `profiles/title-de.json` here, first 4000 chars, reads `structured.title.title`, always deletes the
-  job, null on any failure) may replace it ("Titel wird verfeinert…"). Either result replaces
+  job, profile `title-de` = `profiles/title-de.json` here, reads `structured.title.title`, always deletes the
+  job, gives up at once on queue reason `no_capable_worker`/`release_not_approved`/`worker_outdated`, null on any failure) may replace it ("Titel wird verfeinert…"). Either result replaces
   the shown suggestion and the untouched save field; a typed title, Verwerfen, Speichern, a new
   start or leaving the page abort both and a late answer is dropped. The hub answer also
   goes through the insertion guard (title field = owner `live-<session>`, revision 1 once
@@ -351,14 +354,16 @@ of a start is due + 2 h. Runbook: `docs/server/pwa-backups.md`.
   together. Title is optional in `SaveSheet` (also for shares without a name): a recording
   saved without one gets `placeholderTitle()` (`Aufnahme dd.mm.yyyy HH:mm`; live dictations
   use `Diktat …`) and, when it will be transcribed, `recordings.title_auto = true`. Once the
-  job completes the project-worker or `localProcessor` replaces the title with
-  `deriveTitle(markdown)` and clears the flag (no usable text → placeholder and flag stay).
+  job completes the project-worker or `localProcessor` marks the row `done`, then replaces
+  the title and clears the flag (no usable text → placeholder and flag stay): with at least
+  `TITLE_REFINE_MIN_WORDS` meaningful words, the `title-de` hub job over the whole
+  transcript (`excerptForTitle`; worker: `title_job.model_title`, 30 s, profile from
+  `WORKER_TITLE_PROFILE`, empty = off; `localProcessor`: `useTitleJob`), else or when it gives
+  no title `deriveTitle(markdown)`.
   Both write conditionally on `title_auto` (worker: `set_auto_title`, a batch update filtered
   on `title_auto = true`; `localProcessor`: `replaceAutoTitle`, checked inside the IndexedDB
   write transaction), so a rename (which sends `title_auto: false`) made while the job
-  completes wins (Directus: except a rename landing inside that one update request). Not
-  used yet: refining that title with the `title-de` hub job (`useTitleJob`) after
-  transcription, as the live page does.
+  completes wins (Directus: except a rename landing inside that one update request).
 - **Expert mode** (Einstellungen → Verbindung, `useHubSettings().expert`, per device): the project-worker / `localProcessor` store the hub `JobResult.provenance` (`worker_id`, per-stage engine/model/accelerator/seconds) in the `provenance` json field of `transcripts` and `documents` (bootstrap adds it to existing installs); the recording and document pages render it via `describeProvenance()` (`app/utils/provenance.ts`) only when expert mode is on. Live-dictation transcripts have no provenance.
 - **Nachbearbeiten** (re-process a transcript with a hub postprocess profile, hub job kind
   `text`): `PostprocessPanel.vue` on the recording page shows the run's status (running,

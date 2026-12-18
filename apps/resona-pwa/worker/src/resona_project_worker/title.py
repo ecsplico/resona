@@ -106,6 +106,19 @@ def _first_sentence_words(text: str) -> list[str]:
     return words
 
 
+# Meaningful words of a transcript before a model is asked for its title
+# (`TITLE_REFINE_MIN_WORDS` in `app/utils/titleSuggestion.ts`).
+TITLE_REFINE_MIN_WORDS = 6
+
+
+def meaningful_word_count(text: str) -> int:
+    """Number of words that are neither filler nor dictation command."""
+    return sum(
+        1 for token in text.split()
+        if (key := _bare(token)) and key not in FILLERS and key not in COMMANDS
+    )
+
+
 def derive_title(text: str) -> str | None:
     heading = _first_heading(text)
     if heading:

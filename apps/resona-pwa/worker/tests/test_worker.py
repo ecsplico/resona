@@ -56,12 +56,13 @@ def bodies(route):
     return [json.loads(call.request.content) for call in route.calls]
 
 
-async def cycle(base_url, tmp_path, *, engine=""):
+async def cycle(base_url, tmp_path, *, engine="", title_profile=""):
     directus = DirectusClient(base_url, "svc")
     hub = HubClient(HUB, "hub-tok")
     try:
         return await run_once(
             directus, hub, tmp_dir=tmp_path, batch=5, stale_minutes=15, engine=engine,
+            title_profile=title_profile,
         )
     finally:
         await directus.aclose()
@@ -159,7 +160,7 @@ async def test_completed_job_writes_transcript_and_deletes(base_url, tmp_path, r
 
 async def _complete_recording(
     base_url, tmp_path, recording, markdown, *,
-    title_applied=True, title_status=200, title_updates=None, **flags,
+    title_applied=True, title_status=200, title_updates=None, title_profile="", **flags,
 ):
     """Completes rec-1's job. The guarded title update answers `title_status`;
     `title_applied=False` = no row matched (renamed meanwhile)."""
@@ -187,7 +188,7 @@ async def _complete_recording(
             title_status, json={"data": [{"id": "rec-1"}] if title_applied else []},
         )
     )
-    assert await cycle(base_url, tmp_path) == 1
+    assert await cycle(base_url, tmp_path, title_profile=title_profile) == 1
     if title_updates is not None:
         title_updates.extend(bodies(title_route))
     return bodies(patch)
@@ -208,6 +209,88 @@ async def test_auto_title_replaces_placeholder_and_clears_flag(base_url, tmp_pat
     }]
     assert all("title" not in body for body in sent)
     assert {"status": "done", "hub_job_id": None, "hub_job_key": None} in sent
+
+
+LONG_DICTATION = (
+    "Kontrolle nach Knie-OP rechts. Wunde reizlos, Beweglichkeit 0-0-90 Grad. "
+    "Im Verlauf neu aufgetretene Schwellung am linken Sprunggelenk, Röntgen veranlasst."
+)
+
+
+def mock_title_job(*, job=None, result=None):
+    """The `title-de` text job (id 8): upload, create, status, result, delete."""
+    upload = respx.post(f"{HUB}/v1/uploads").mock(
+        return_value=httpx.Response(201, json={"upload_id": "up-t", "sha256": "x", "size": 1})
+    )
+    create = respx.post(f"{HUB}/v1/jobs").mock(
+        return_value=httpx.Response(202, json={"job_id": 8, "status": "pending"})
+    )
+    respx.get(f"{HUB}/v1/jobs/8").mock(return_value=httpx.Response(
+        200, json=job or {"status": "completed", "error": None, "queue_reason": None},
+    ))
+    respx.get(f"{HUB}/v1/jobs/8/result").mock(return_value=httpx.Response(
+        200, json=result or {"structured": {"title": {"title": "Knie-OP Kontrolle, Schwellung Sprunggelenk"}}},
+    ))
+    delete = respx.delete(f"{HUB}/v1/jobs/8").mock(return_value=httpx.Response(204))
+    return upload, create, delete
+
+
+@respx.mock
+@pytest.mark.anyio
+async def test_auto_title_comes_from_the_title_model_over_the_whole_transcript(
+    base_url, tmp_path, recording,
+):
+    upload, create, delete = mock_title_job()
+    updates = []
+    await _complete_recording(
+        base_url, tmp_path, recording, LONG_DICTATION,
+        title="Aufnahme 10.11.2026 09:05", title_auto=True, title_updates=updates,
+        title_profile="title-de",
+    )
+    sent_text = upload.calls.last.request.content.decode("utf-8")
+    assert "Sprunggelenk" in sent_text
+    assert json.loads(create.calls.last.request.content) == {
+        "kind": "text", "upload_id": "up-t", "private": True, "language": "de", "profile": "title-de",
+    }
+    assert create.calls.last.request.headers["Idempotency-Key"].startswith("title:")
+    assert updates[0]["data"] == {"title": "Knie-OP Kontrolle, Schwellung Sprunggelenk", "title_auto": False}
+    assert delete.called
+
+
+@respx.mock
+@pytest.mark.anyio
+@pytest.mark.parametrize("job", [
+    {"status": "pending", "error": None, "queue_reason": "no_capable_worker"},
+    {"status": "failed", "error": {"code": "postprocess_failed"}, "queue_reason": None},
+])
+async def test_auto_title_falls_back_to_the_rule_without_a_model_title(
+    base_url, tmp_path, recording, job,
+):
+    _, _, delete = mock_title_job(job=job)
+    updates = []
+    await _complete_recording(
+        base_url, tmp_path, recording, LONG_DICTATION,
+        title="Aufnahme 10.11.2026 09:05", title_auto=True, title_updates=updates,
+        title_profile="title-de",
+    )
+    assert updates[0]["data"] == {"title": "Kontrolle nach Knie-OP rechts", "title_auto": False}
+    assert delete.called
+
+
+@respx.mock
+@pytest.mark.anyio
+async def test_short_transcript_gets_the_rule_title_without_a_model_job(
+    base_url, tmp_path, recording,
+):
+    upload, _, _ = mock_title_job()
+    updates = []
+    await _complete_recording(
+        base_url, tmp_path, recording, "Kontrolle Knie rechts.",
+        title="Aufnahme 10.11.2026 09:05", title_auto=True, title_updates=updates,
+        title_profile="title-de",
+    )
+    assert not upload.called
+    assert updates[0]["data"] == {"title": "Kontrolle Knie rechts", "title_auto": False}
 
 
 @respx.mock
@@ -265,7 +348,7 @@ async def test_failed_derived_title_is_logged_and_never_fails_the_row(
         )
     assert len(updates) == 1
     assert sent == [{"status": "done", "hub_job_id": None, "hub_job_key": None}]
-    assert "could not apply derived title to recordings rec-1" in caplog.text
+    assert "could not apply auto title to recordings rec-1" in caplog.text
     assert "Knie" not in caplog.text
 
 

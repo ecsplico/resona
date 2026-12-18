@@ -26,6 +26,7 @@ class Settings:
     poll_interval: int
     batch: int
     stale_minutes: int
+    title_profile: str
 
 
 def load_settings() -> Settings:
@@ -44,6 +45,8 @@ def load_settings() -> Settings:
         poll_interval=config("WORKER_POLL_INTERVAL", default=5, cast=int),
         batch=config("WORKER_BATCH", default=5, cast=int),
         stale_minutes=config("WORKER_STALE_MINUTES", default=15, cast=int),
+        # Hub profile that titles recordings saved without a title; empty = rule title only.
+        title_profile=config("WORKER_TITLE_PROFILE", default="title-de"),
     )
 
 
@@ -59,6 +62,7 @@ async def _loop(settings: Settings) -> None:
                 n = await run_once(
                     directus, hub, tmp_dir=tmp_dir, batch=settings.batch,
                     stale_minutes=settings.stale_minutes, engine=settings.engine,
+                    title_profile=settings.title_profile,
                 )
                 if n:
                     log.info("%s row(s) changed state", n)

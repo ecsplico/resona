@@ -1,27 +1,21 @@
 import { HubError, type HubResult } from "~/composables/useHub";
+import { excerptForTitle } from "~/utils/titleExcerpt";
 
 /** Hub profile (`profiles/title-de.json` in this app, uploaded with `just push-profiles`): one extract step named `title`. */
 export const TITLE_PROFILE = "title-de";
-/** Only the beginning of a text goes to the model. */
-export const TITLE_INPUT_MAX_CHARS = 4000;
+/** Characters of a text the model reads; a longer text goes as excerpts of start, middle and end. */
+export const TITLE_INPUT_MAX_CHARS = 12_000;
 export const REMOTE_TITLE_MAX_CHARS = 80;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const POLL_FIRST_MS = 500;
 const POLL_MAX_MS = 3000;
+// Queue reasons no wait fixes in time (no worker serves the profile's endpoint): give up at once.
+const UNSERVED_QUEUE_REASONS = new Set(["no_capable_worker", "release_not_approved", "worker_outdated"]);
 
 export interface SuggestTitleOptions {
 	language?: string;
 	signal?: AbortSignal;
 	timeoutMs?: number;
-}
-
-/** First ≤ `TITLE_INPUT_MAX_CHARS` characters of `text`, cut at a word boundary when one is near the end. */
-export function truncateForTitle(text: string): string {
-	const trimmed = text.trim();
-	if (trimmed.length <= TITLE_INPUT_MAX_CHARS) return trimmed;
-	const head = trimmed.slice(0, TITLE_INPUT_MAX_CHARS);
-	const cut = head.search(/\s\S*$/);
-	return (cut > TITLE_INPUT_MAX_CHARS / 2 ? head.slice(0, cut) : head).trimEnd();
 }
 
 /**
@@ -95,7 +89,7 @@ export function useTitleJob() {
 		let reason = "ok";
 		try {
 			if (!hub.hasToken()) throw new Stop("no_token");
-			const input = truncateForTitle(text);
+			const input = excerptForTitle(text, TITLE_INPUT_MAX_CHARS);
 			if (!input) throw new Stop("empty");
 
 			const file = new File([input], "title-input.md", { type: "text/markdown" });
@@ -114,6 +108,9 @@ export function useTitleJob() {
 				if (job.status === "completed") break;
 				if (job.status === "failed" || job.status === "cancelled") {
 					throw new Stop(`job_${job.status}:${job.error?.code ?? "unknown"}`);
+				}
+				if (job.queue_reason && UNSERVED_QUEUE_REASONS.has(job.queue_reason)) {
+					throw new Stop(`queue:${job.queue_reason}`);
 				}
 				await guard(new Promise<void>(resolve => setTimeout(resolve, Math.min(wait, Math.max(0, deadline - Date.now())))));
 				wait = Math.min(wait * 2, POLL_MAX_MS);

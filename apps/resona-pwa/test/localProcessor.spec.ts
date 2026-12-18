@@ -275,6 +275,19 @@ describe("runLocalCycle", () => {
 		expect(db.recordings.get("1")).toMatchObject({ status: "done", title: "Patient wach und orientiert", title_auto: false });
 	});
 
+	it("titles a flagged recording with the hub title model over the whole transcript", async () => {
+		recording("1", { status: "transcribing", hub_job_id: 7, title: "Aufnahme 10.11.2026 09:05", title_auto: true });
+		hub.getJob.mockResolvedValue(job("completed"));
+		const markdown = "Kontrolle nach Knie-OP rechts. Wunde reizlos. Neu: Schwellung am linken Sprunggelenk.";
+		hub.getResult
+			.mockResolvedValueOnce({ ...RESULT, markdown })
+			.mockResolvedValueOnce({ structured: { title: { title: "Knie-OP Kontrolle, Schwellung Sprunggelenk" } } });
+		await runLocalCycle();
+		const titleJob = hub.createJob.mock.calls.find(([body]) => body.profile === "title-de");
+		expect(titleJob?.[0]).toMatchObject({ kind: "text", profile: "title-de", language: "de" });
+		expect(db.recordings.get("1")).toMatchObject({ status: "done", title: "Knie-OP Kontrolle, Schwellung Sprunggelenk", title_auto: false });
+	});
+
 	it("keeps a rename made while the job completes", async () => {
 		recording("1", { status: "transcribing", hub_job_id: 7, title: "Aufnahme 10.11.2026 09:05", title_auto: true });
 		hub.getJob.mockResolvedValue(job("completed"));

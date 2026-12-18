@@ -17,7 +17,8 @@ from uuid import uuid4
 
 from .directus import POSTPROCESS_JOB, ROW_JOB, DirectusClient, JobFields
 from .hub import HubClient, HubError
-from .title import derive_title
+from .title import TITLE_REFINE_MIN_WORDS, derive_title, meaningful_word_count
+from .title_job import model_title
 
 log = logging.getLogger(__name__)
 
@@ -159,6 +160,7 @@ async def _delete_job(hub: HubClient, job_id: int) -> None:
 
 async def _poll(
     src: Source, row: dict, directus: DirectusClient, hub: HubClient, *, engine: str,
+    title_profile: str,
 ) -> bool:
     row_id = row["id"]
     job_id = int(row["hub_job_id"])
@@ -187,16 +189,6 @@ async def _poll(
         # A text job still running on the previous transcript would write stale output.
         if superseded is not None:
             await _delete_job(hub, int(superseded))
-        if row.get("title_auto"):
-            # Best effort: the transcript is written, so a failed title never fails the row.
-            try:
-                await _apply_derived_title(src, row_id, result.get("markdown") or "", directus)
-            except Exception as exc:  # noqa: BLE001
-                # Type only: the error could carry the derived title (transcript text).
-                log.warning(
-                    "could not apply derived title to %s %s: %s",
-                    src.collection, row_id, type(exc).__name__,
-                )
     else:
         await directus.write_document(
             row_id, markdown=result.get("markdown") or "", pages=result.get("pages"),
@@ -204,18 +196,39 @@ async def _poll(
         )
     await directus.mark_done(src.collection, row_id)
     log.info("completed %s %s (hub job %s)", src.collection, row_id, job_id)
+    # After `done`: a model title may take a while, the transcript is readable meanwhile.
+    if src.target == "transcript" and row.get("title_auto"):
+        # Best effort: the transcript is written, so a failed title never fails the row.
+        try:
+            await _apply_auto_title(
+                src, row_id, result.get("markdown") or "", directus, hub,
+                language=row.get("language") or result.get("language"),
+                title_profile=title_profile,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Type only: the error could carry the title (transcript text).
+            log.warning(
+                "could not apply auto title to %s %s: %s",
+                src.collection, row_id, type(exc).__name__,
+            )
     await _delete_job(hub, job_id)
     return True
 
 
-async def _apply_derived_title(
-    src: Source, row_id: str, markdown: str, directus: DirectusClient,
+async def _apply_auto_title(
+    src: Source, row_id: str, markdown: str, directus: DirectusClient, hub: HubClient,
+    *, language: str | None, title_profile: str,
 ) -> None:
-    """Replaces a placeholder title with one derived from the transcript. The update
-    is filtered on `title_auto` (`set_auto_title`), so a rename while the job ran wins."""
+    """Replaces a placeholder title: with the `title_profile` model's title over the
+    whole transcript when a profile is set and the text has enough words, else (or when
+    the model gives none) with the rule title of its first sentence. The update is
+    filtered on `title_auto` (`set_auto_title`), so a rename while the job ran wins."""
     title = derive_title(markdown)
-    if title:
-        await directus.set_auto_title(src.collection, row_id, title)
+    if title is None:
+        return
+    if title_profile and meaningful_word_count(markdown) >= TITLE_REFINE_MIN_WORDS:
+        title = await model_title(hub, markdown, profile=title_profile, language=language) or title
+    await directus.set_auto_title(src.collection, row_id, title)
 
 
 def _postprocess_input(row: dict) -> str:
@@ -371,9 +384,12 @@ async def _cleanup_parts(directus: DirectusClient, *, batch: int) -> int:
 async def run_once(
     directus: DirectusClient, hub: HubClient, *,
     tmp_dir: Path, batch: int = 5, stale_minutes: int = 15, engine: str = "",
+    title_profile: str = "",
 ) -> int:
     """One cycle over all sources, pending transcript re-processing and the cleanup
-    of appended part audio. Returns the number of rows that changed state."""
+    of appended part audio. Returns the number of rows that changed state.
+    `title_profile`: hub profile that titles recordings saved without a title
+    (`title-de`); empty = rule title only."""
     changed = 0
     for src in SOURCES:
         changed += await directus.reclaim_stale(
@@ -390,7 +406,8 @@ async def run_once(
         )
         for row in active:
             if await _guard(
-                src.collection, row, directus, _poll(src, row, directus, hub, engine=engine),
+                src.collection, row, directus,
+                _poll(src, row, directus, hub, engine=engine, title_profile=title_profile),
             ):
                 changed += 1
     changed += await _run_postprocess(

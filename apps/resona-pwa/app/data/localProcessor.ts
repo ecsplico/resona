@@ -14,7 +14,8 @@ import {
 	replaceAutoTitle,
 	upsertTranscript,
 } from "~/data/localStore";
-import { deriveTitle } from "~/utils/titleSuggestion";
+import { useTitleJob } from "~/composables/useTitleJob";
+import { deriveTitle, meaningfulWordCount, TITLE_REFINE_MIN_WORDS } from "~/utils/titleSuggestion";
 import {
 	postprocessDone,
 	postprocessErrorMessage,
@@ -182,16 +183,30 @@ async function poll(spec: Spec, row: Row, hub: ReturnType<typeof useHub>): Promi
 			provenance: result.provenance,
 		});
 		await spec.patch(row.id, { status: "done", hub_job_id: null, hub_job_key: null });
-		// `title_auto` is re-checked inside the write, so a rename during completion wins.
-		const title = (row as Recording).title_auto ? deriveTitle(result.markdown) : null;
-		if (title !== null) await replaceAutoTitle(row.id, title);
 		// A text job still running on the previous transcript would write stale output.
 		if (supersededJob !== null) await deleteJobQuietly(hub, supersededJob);
+		if ((row as Recording).title_auto) {
+			// `title_auto` is re-checked inside the write, so a rename during completion wins.
+			const title = await autoTitle(result.markdown, (row as Recording).language);
+			if (title !== null) await replaceAutoTitle(row.id, title);
+		}
 	}
 	else {
 		await spec.patch(row.id, { markdown: result.markdown, pages: result.pages, provenance: result.provenance, status: "done", hub_job_id: null, hub_job_key: null });
 	}
 	await deleteJobQuietly(hub, jobId);
+}
+
+/**
+ * Title for a recording saved without one: the hub `title-de` model over the whole
+ * transcript (excerpts of a long one), else the rule title of its first sentence.
+ * Null without usable words.
+ */
+async function autoTitle(markdown: string, language: string | null | undefined): Promise<string | null> {
+	const ruleTitle = deriveTitle(markdown);
+	if (ruleTitle === null || meaningfulWordCount(markdown) < TITLE_REFINE_MIN_WORDS) return ruleTitle;
+	const modelTitle = await useTitleJob().suggestTitleRemote(markdown, language ? { language } : {});
+	return modelTitle ?? ruleTitle;
 }
 
 async function isolated(work: () => Promise<void>): Promise<void> {

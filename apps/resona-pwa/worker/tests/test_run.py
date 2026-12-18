@@ -11,6 +11,7 @@ def _clean_env(monkeypatch):
     for key in (
         "DIRECTUS_URL", "DIRECTUS_TOKEN", "RESONA_API_URL", "RESONA_API_KEY",
         "WORKER_ENGINE", "WORKER_POLL_INTERVAL", "WORKER_BATCH", "WORKER_STALE_MINUTES",
+        "WORKER_TITLE_PROFILE",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -24,6 +25,7 @@ def test_load_settings_reads_env(monkeypatch):
     monkeypatch.setenv("WORKER_POLL_INTERVAL", "9")
     monkeypatch.setenv("WORKER_BATCH", "3")
     monkeypatch.setenv("WORKER_STALE_MINUTES", "30")
+    monkeypatch.setenv("WORKER_TITLE_PROFILE", "")
     s = run.load_settings()
     assert s.directus_url == "http://d:7700"
     assert s.directus_token == "tok"
@@ -33,6 +35,7 @@ def test_load_settings_reads_env(monkeypatch):
     assert s.poll_interval == 9
     assert s.batch == 3
     assert s.stale_minutes == 30
+    assert s.title_profile == ""
 
 
 def test_load_settings_defaults(monkeypatch):
@@ -43,6 +46,7 @@ def test_load_settings_defaults(monkeypatch):
     assert s.poll_interval == 5
     assert s.batch == 5
     assert s.stale_minutes == 15
+    assert s.title_profile == "title-de"
 
 
 def test_load_settings_requires_directus_token(monkeypatch):
