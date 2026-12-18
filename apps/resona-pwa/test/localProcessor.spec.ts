@@ -26,9 +26,11 @@ vi.mock("~/data/localStore", () => ({
 		db.recordings.set(id, { ...db.recordings.get(id), ...patch });
 	}),
 	// Same guard as the real one: only while the row still has `title_auto`.
-	replaceAutoTitle: vi.fn(async (id: string, title: string) => {
+	replaceAutoTitle: vi.fn(async (id: string, title: string, { final = true }: { final?: boolean } = {}) => {
 		const row = db.recordings.get(id);
-		if (row?.title_auto === true) db.recordings.set(id, { ...row, title, title_auto: false });
+		if (row?.title_auto !== true) return false;
+		db.recordings.set(id, { ...row, title, title_auto: !final });
+		return true;
 	}),
 	patchDocumentInternal: vi.fn(async (id: string, patch: Record<string, unknown>) => {
 		db.documents.set(id, { ...db.documents.get(id), ...patch });
@@ -282,7 +284,14 @@ describe("runLocalCycle", () => {
 		hub.getResult
 			.mockResolvedValueOnce({ ...RESULT, markdown })
 			.mockResolvedValueOnce({ structured: { title: { title: "Knie-OP Kontrolle, Schwellung Sprunggelenk" } } });
+		// While the model job runs (the app could close now): rule title, still flagged, row done.
+		let during: Record<string, unknown> | undefined;
+		hub.createJob.mockImplementationOnce(async () => {
+			during = { ...db.recordings.get("1"), transcriptionJobDeleted: hub.deleteJob.mock.calls.some(([id]) => id === 7) };
+			return { job_id: 8, status: "pending" };
+		});
 		await runLocalCycle();
+		expect(during).toMatchObject({ status: "done", title: "Kontrolle nach Knie-OP rechts", title_auto: true, transcriptionJobDeleted: true });
 		const titleJob = hub.createJob.mock.calls.find(([body]) => body.profile === "title-de");
 		expect(titleJob?.[0]).toMatchObject({ kind: "text", profile: "title-de", language: "de" });
 		expect(db.recordings.get("1")).toMatchObject({ status: "done", title: "Knie-OP Kontrolle, Schwellung Sprunggelenk", title_auto: false });

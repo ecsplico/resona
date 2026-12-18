@@ -182,13 +182,19 @@ async function poll(spec: Spec, row: Row, hub: ReturnType<typeof useHub>): Promi
 			engine: job.candidate?.engine,
 			provenance: result.provenance,
 		});
+		// The rule title first (flagged while a model title is to come): closing the app
+		// during the model job then leaves it, never the placeholder.
+		const ruleTitle = (row as Recording).title_auto ? await writeRuleTitle(row.id, result.markdown) : null;
 		await spec.patch(row.id, { status: "done", hub_job_id: null, hub_job_key: null });
 		// A text job still running on the previous transcript would write stale output.
 		if (supersededJob !== null) await deleteJobQuietly(hub, supersededJob);
-		if ((row as Recording).title_auto) {
-			// `title_auto` is re-checked inside the write, so a rename during completion wins.
-			const title = await autoTitle(result.markdown, (row as Recording).language);
-			if (title !== null) await replaceAutoTitle(row.id, title);
+		if (ruleTitle !== null) {
+			await deleteJobQuietly(hub, jobId);
+			const language = (row as Recording).language;
+			const modelTitle = await useTitleJob().suggestTitleRemote(result.markdown, language ? { language } : {});
+			// `title_auto` is re-checked inside the write, so a rename meanwhile wins.
+			await replaceAutoTitle(row.id, modelTitle ?? ruleTitle);
+			return;
 		}
 	}
 	else {
@@ -198,15 +204,17 @@ async function poll(spec: Spec, row: Row, hub: ReturnType<typeof useHub>): Promi
 }
 
 /**
- * Title for a recording saved without one: the hub `title-de` model over the whole
- * transcript (excerpts of a long one), else the rule title of its first sentence.
- * Null without usable words.
+ * Replaces the placeholder title of a recording saved without one by the rule title of
+ * the transcript's first sentence. When the text is long enough for the hub `title-de`
+ * model (whole transcript, excerpts of a long one), the flag stays and the rule title is
+ * returned for the model to replace; else (or after a rename, or without usable words) null.
  */
-async function autoTitle(markdown: string, language: string | null | undefined): Promise<string | null> {
+async function writeRuleTitle(id: string, markdown: string): Promise<string | null> {
 	const ruleTitle = deriveTitle(markdown);
-	if (ruleTitle === null || meaningfulWordCount(markdown) < TITLE_REFINE_MIN_WORDS) return ruleTitle;
-	const modelTitle = await useTitleJob().suggestTitleRemote(markdown, language ? { language } : {});
-	return modelTitle ?? ruleTitle;
+	if (ruleTitle === null) return null;
+	const refine = meaningfulWordCount(markdown) >= TITLE_REFINE_MIN_WORDS;
+	const written = await replaceAutoTitle(id, ruleTitle, { final: !refine });
+	return refine && written ? ruleTitle : null;
 }
 
 async function isolated(work: () => Promise<void>): Promise<void> {

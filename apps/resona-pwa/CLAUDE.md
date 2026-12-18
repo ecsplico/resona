@@ -354,12 +354,14 @@ of a start is due + 2 h. Runbook: `docs/server/pwa-backups.md`.
   together. Title is optional in `SaveSheet` (also for shares without a name): a recording
   saved without one gets `placeholderTitle()` (`Aufnahme dd.mm.yyyy HH:mm`; live dictations
   use `Diktat …`) and, when it will be transcribed, `recordings.title_auto = true`. Once the
-  job completes the project-worker or `localProcessor` marks the row `done`, then replaces
-  the title and clears the flag (no usable text → placeholder and flag stay): with at least
-  `TITLE_REFINE_MIN_WORDS` meaningful words, the `title-de` hub job over the whole
-  transcript (`excerptForTitle`; worker: `title_job.model_title`, 30 s, profile from
-  `WORKER_TITLE_PROFILE`, empty = off; `localProcessor`: `useTitleJob`), else or when it gives
-  no title `deriveTitle(markdown)`.
+  job completes the project-worker or `localProcessor` first writes the rule title
+  `deriveTitle(markdown)` (no usable text → placeholder and flag stay), then marks the row
+  `done`. With at least `TITLE_REFINE_MIN_WORDS` meaningful words the flag stays set, the
+  transcription job is deleted, and the `title-de` hub job over the whole transcript
+  (`excerptForTitle`; worker: `title_job.model_title`, 30 s, profile from
+  `WORKER_TITLE_PROFILE`, empty = off; `localProcessor`: `useTitleJob`) replaces it, or the
+  rule title is written again when it gives none; either clears the flag. A worker restart
+  or closed tab during that job leaves the rule title, never the placeholder.
   Both write conditionally on `title_auto` (worker: `set_auto_title`, a batch update filtered
   on `title_auto = true`; `localProcessor`: `replaceAutoTitle`, checked inside the IndexedDB
   write transaction), so a rename (which sends `title_auto: false`) made while the job

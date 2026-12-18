@@ -253,8 +253,18 @@ async def test_auto_title_comes_from_the_title_model_over_the_whole_transcript(
         "kind": "text", "upload_id": "up-t", "private": True, "language": "de", "profile": "title-de",
     }
     assert create.calls.last.request.headers["Idempotency-Key"].startswith("title:")
-    assert updates[0]["data"] == {"title": "Knie-OP Kontrolle, Schwellung Sprunggelenk", "title_auto": False}
+    # Rule title first, still flagged, then the model title clears the flag.
+    assert [u["data"] for u in updates] == [
+        {"title": "Kontrolle nach Knie-OP rechts", "title_auto": True},
+        {"title": "Knie-OP Kontrolle, Schwellung Sprunggelenk", "title_auto": False},
+    ]
     assert delete.called
+    # A crash during the model job leaves the rule title on a `done` row whose
+    # transcription job is gone: all of that happens before the title upload.
+    order = [(c.request.method, c.request.url.path) for c in respx.calls]
+    upload_at = order.index(("POST", "/v1/uploads"))
+    assert order.index(("DELETE", "/v1/jobs/7")) < upload_at
+    assert order.index(("PATCH", "/items/recordings/rec-1")) < upload_at
 
 
 @respx.mock
@@ -273,7 +283,10 @@ async def test_auto_title_falls_back_to_the_rule_without_a_model_title(
         title="Aufnahme 10.11.2026 09:05", title_auto=True, title_updates=updates,
         title_profile="title-de",
     )
-    assert updates[0]["data"] == {"title": "Kontrolle nach Knie-OP rechts", "title_auto": False}
+    assert [u["data"] for u in updates] == [
+        {"title": "Kontrolle nach Knie-OP rechts", "title_auto": True},
+        {"title": "Kontrolle nach Knie-OP rechts", "title_auto": False},
+    ]
     assert delete.called
 
 
@@ -331,6 +344,20 @@ async def test_renamed_row_keeps_its_title_and_job_still_completes(base_url, tmp
     assert len(updates) == 1
     assert all("title" not in body for body in sent)
     assert {"status": "done", "hub_job_id": None, "hub_job_key": None} in sent
+
+
+@respx.mock
+@pytest.mark.anyio
+async def test_renamed_row_gets_no_model_title_job(base_url, tmp_path, recording):
+    upload, _, _ = mock_title_job()
+    updates = []
+    await _complete_recording(
+        base_url, tmp_path, recording, LONG_DICTATION,
+        title="Aufnahme 10.11.2026 09:05", title_auto=True,
+        title_applied=False, title_updates=updates, title_profile="title-de",
+    )
+    assert len(updates) == 1
+    assert not upload.called
 
 
 @respx.mock

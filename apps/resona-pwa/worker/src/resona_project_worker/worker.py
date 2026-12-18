@@ -11,8 +11,10 @@ transitions, same German error messages.
 from __future__ import annotations
 
 import logging
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from .directus import POSTPROCESS_JOB, ROW_JOB, DirectusClient, JobFields
@@ -194,41 +196,69 @@ async def _poll(
             row_id, markdown=result.get("markdown") or "", pages=result.get("pages"),
             provenance=result.get("provenance"),
         )
+    markdown = result.get("markdown") or ""
+    rule_title = None
+    if src.target == "transcript" and row.get("title_auto"):
+        rule_title = await _best_effort_title(
+            src, row_id, _rule_title(src, row_id, markdown, directus, title_profile),
+        )
     await directus.mark_done(src.collection, row_id)
     log.info("completed %s %s (hub job %s)", src.collection, row_id, job_id)
-    # After `done`: a model title may take a while, the transcript is readable meanwhile.
-    if src.target == "transcript" and row.get("title_auto"):
-        # Best effort: the transcript is written, so a failed title never fails the row.
-        try:
-            await _apply_auto_title(
-                src, row_id, result.get("markdown") or "", directus, hub,
-                language=row.get("language") or result.get("language"),
-                title_profile=title_profile,
-            )
-        except Exception as exc:  # noqa: BLE001
-            # Type only: the error could carry the title (transcript text).
-            log.warning(
-                "could not apply auto title to %s %s: %s",
-                src.collection, row_id, type(exc).__name__,
-            )
     await _delete_job(hub, job_id)
+    # After `done`: a model title may take a while, the transcript is readable meanwhile.
+    # A crash in between leaves the rule title (still flagged), never the placeholder.
+    if rule_title is not None:
+        await _best_effort_title(src, row_id, _model_title(
+            src, row_id, markdown, rule_title, directus, hub,
+            language=row.get("language") or result.get("language"),
+            title_profile=title_profile,
+        ))
     return True
 
 
-async def _apply_auto_title(
-    src: Source, row_id: str, markdown: str, directus: DirectusClient, hub: HubClient,
-    *, language: str | None, title_profile: str,
-) -> None:
-    """Replaces a placeholder title: with the `title_profile` model's title over the
-    whole transcript when a profile is set and the text has enough words, else (or when
-    the model gives none) with the rule title of its first sentence. The update is
-    filtered on `title_auto` (`set_auto_title`), so a rename while the job ran wins."""
+def _wants_model_title(markdown: str, title_profile: str) -> bool:
+    return bool(title_profile) and meaningful_word_count(markdown) >= TITLE_REFINE_MIN_WORDS
+
+
+async def _rule_title(
+    src: Source, row_id: str, markdown: str, directus: DirectusClient, title_profile: str,
+) -> str | None:
+    """Replaces a placeholder title with the rule title of the transcript's first
+    sentence. It stays flagged `title_auto` while a model title is still to come; the
+    update is filtered on `title_auto` (`set_auto_title`), so a rename wins. Returns the
+    rule title when a model title should follow, else None."""
     title = derive_title(markdown)
     if title is None:
-        return
-    if title_profile and meaningful_word_count(markdown) >= TITLE_REFINE_MIN_WORDS:
-        title = await model_title(hub, markdown, profile=title_profile, language=language) or title
-    await directus.set_auto_title(src.collection, row_id, title)
+        return None
+    refine = _wants_model_title(markdown, title_profile)
+    # No row updated = renamed meanwhile: no model job for a title nobody would see.
+    written = await directus.set_auto_title(src.collection, row_id, title, final=not refine)
+    return title if refine and written else None
+
+
+async def _model_title(
+    src: Source, row_id: str, markdown: str, rule_title: str, directus: DirectusClient,
+    hub: HubClient, *, language: str | None, title_profile: str,
+) -> None:
+    """The `title_profile` model's title over the whole transcript, else the rule title
+    again, written final (clears `title_auto`) unless the user renamed the row."""
+    title = await model_title(hub, markdown, profile=title_profile, language=language)
+    await directus.set_auto_title(src.collection, row_id, title or rule_title)
+
+
+async def _best_effort_title(
+    src: Source, row_id: str, work: Coroutine[Any, Any, str | None],
+) -> str | None:
+    """Awaits a title step; the transcript is written, so a failed title never fails the row."""
+    try:
+        return await work
+    except Exception as exc:  # noqa: BLE001
+        # Type only: the error could carry the title (transcript text).
+        log.warning(
+            "could not apply auto title to %s %s: %s",
+            src.collection, row_id, type(exc).__name__,
+        )
+        return None
 
 
 def _postprocess_input(row: dict) -> str:
