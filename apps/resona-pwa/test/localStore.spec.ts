@@ -297,9 +297,11 @@ describe("createLocalStore", () => {
 		it("replaceAutoTitle writes only while title_auto is set", async () => {
 			const auto = await store.createRecording({ ...input("Aufnahme 10.11.2026 09:05"), title_auto: true }, null, "a.webm");
 			const renamed = await store.createRecording({ ...input("Mein Titel"), title_auto: false }, null, "m.webm");
-			await replaceAutoTitle(auto.id, "Befund Knie");
-			await replaceAutoTitle(renamed.id, "Befund Knie");
-			await expect(replaceAutoTitle("gone", "x")).resolves.toBeUndefined();
+			await expect(replaceAutoTitle(auto.id, "Kontrolle", { final: false })).resolves.toBe(true);
+			expect(await store.getRecording(auto.id)).toMatchObject({ title: "Kontrolle", title_auto: true });
+			await expect(replaceAutoTitle(auto.id, "Befund Knie")).resolves.toBe(true);
+			await expect(replaceAutoTitle(renamed.id, "Befund Knie")).resolves.toBe(false);
+			await expect(replaceAutoTitle("gone", "x")).resolves.toBe(false);
 			expect(await store.getRecording(auto.id)).toMatchObject({ title: "Befund Knie", title_auto: false });
 			expect(await store.getRecording(renamed.id)).toMatchObject({ title: "Mein Titel", title_auto: false });
 		});

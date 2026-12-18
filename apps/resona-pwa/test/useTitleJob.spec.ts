@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { HubError } from "~/composables/useHub";
-import { TITLE_INPUT_MAX_CHARS, titleFromResult, truncateForTitle, useTitleJob } from "~/composables/useTitleJob";
+import { TITLE_INPUT_MAX_CHARS, titleFromResult, useTitleJob } from "~/composables/useTitleJob";
+import { TITLE_EXCERPT_SEPARATOR } from "~/utils/titleExcerpt";
 
 const hub = vi.hoisted(() => ({
 	hasToken: vi.fn(),
@@ -17,7 +18,7 @@ mockNuxtImport("useHub", () => () => hub);
 const TEXT = "Kontrolle des rechten Knies bei Frau Beispiel, keine Schwellung.";
 
 function pending() {
-	return { status: "pending", error: null, candidate: null, queue_reason: "no_capable_worker" };
+	return { status: "pending", error: null, candidate: null, queue_reason: "waiting_capacity" };
 }
 
 describe("useTitleJob", () => {
@@ -126,24 +127,25 @@ describe("useTitleJob", () => {
 		expect(logged()).toContain("no_title");
 	});
 
-	it("uploads at most the first 4000 characters", async () => {
-		await useTitleJob().suggestTitleRemote("Wort ".repeat(2000));
+	it("gives up at once when no worker serves the profile", async () => {
+		hub.getJob.mockResolvedValue({ ...pending(), queue_reason: "no_capable_worker" });
+
+		expect(await useTitleJob().suggestTitleRemote(TEXT)).toBeNull();
+		expect(hub.getJob).toHaveBeenCalledTimes(1);
+		expect(hub.deleteJob).toHaveBeenCalledWith(7);
+		expect(logged()).toContain("queue:no_capable_worker");
+	});
+
+	it("sends a long text as excerpts of start, middle and end", async () => {
+		const text = Array.from({ length: 4000 }, (_, i) => `w${i}`).join(" ");
+		await useTitleJob().suggestTitleRemote(text);
 
 		const sent = await (hub.upload.mock.calls[0]![0] as Blob).text();
 		expect(sent.length).toBeLessThanOrEqual(TITLE_INPUT_MAX_CHARS);
-		expect(sent.endsWith("Wort")).toBe(true);
-	});
-});
-
-describe("truncateForTitle", () => {
-	it("keeps short text and cuts long text at a word boundary", () => {
-		expect(truncateForTitle("  kurz  ")).toBe("kurz");
-		const long = `${"a".repeat(3990)} bcdefghijklmnop`;
-		expect(truncateForTitle(long)).toBe("a".repeat(3990));
-	});
-
-	it("cuts hard when there is no space near the end", () => {
-		expect(truncateForTitle("x".repeat(5000))).toHaveLength(TITLE_INPUT_MAX_CHARS);
+		const parts = sent.split(TITLE_EXCERPT_SEPARATOR);
+		expect(parts).toHaveLength(3);
+		expect(parts[0]!.startsWith("w0 ")).toBe(true);
+		expect(parts[2]!.endsWith("w3999")).toBe(true);
 	});
 });
 

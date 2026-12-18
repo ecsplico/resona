@@ -26,9 +26,11 @@ vi.mock("~/data/localStore", () => ({
 		db.recordings.set(id, { ...db.recordings.get(id), ...patch });
 	}),
 	// Same guard as the real one: only while the row still has `title_auto`.
-	replaceAutoTitle: vi.fn(async (id: string, title: string) => {
+	replaceAutoTitle: vi.fn(async (id: string, title: string, { final = true }: { final?: boolean } = {}) => {
 		const row = db.recordings.get(id);
-		if (row?.title_auto === true) db.recordings.set(id, { ...row, title, title_auto: false });
+		if (row?.title_auto !== true) return false;
+		db.recordings.set(id, { ...row, title, title_auto: !final });
+		return true;
 	}),
 	patchDocumentInternal: vi.fn(async (id: string, patch: Record<string, unknown>) => {
 		db.documents.set(id, { ...db.documents.get(id), ...patch });
@@ -273,6 +275,26 @@ describe("runLocalCycle", () => {
 		hub.getResult.mockResolvedValue({ ...RESULT, markdown: "Patient wach und orientiert. Weitere Details folgen." });
 		await runLocalCycle();
 		expect(db.recordings.get("1")).toMatchObject({ status: "done", title: "Patient wach und orientiert", title_auto: false });
+	});
+
+	it("titles a flagged recording with the hub title model over the whole transcript", async () => {
+		recording("1", { status: "transcribing", hub_job_id: 7, title: "Aufnahme 10.11.2026 09:05", title_auto: true });
+		hub.getJob.mockResolvedValue(job("completed"));
+		const markdown = "Kontrolle nach Knie-OP rechts. Wunde reizlos. Neu: Schwellung am linken Sprunggelenk.";
+		hub.getResult
+			.mockResolvedValueOnce({ ...RESULT, markdown })
+			.mockResolvedValueOnce({ structured: { title: { title: "Knie-OP Kontrolle, Schwellung Sprunggelenk" } } });
+		// While the model job runs (the app could close now): rule title, still flagged, row done.
+		let during: Record<string, unknown> | undefined;
+		hub.createJob.mockImplementationOnce(async () => {
+			during = { ...db.recordings.get("1"), transcriptionJobDeleted: hub.deleteJob.mock.calls.some(([id]) => id === 7) };
+			return { job_id: 8, status: "pending" };
+		});
+		await runLocalCycle();
+		expect(during).toMatchObject({ status: "done", title: "Kontrolle nach Knie-OP rechts", title_auto: true, transcriptionJobDeleted: true });
+		const titleJob = hub.createJob.mock.calls.find(([body]) => body.profile === "title-de");
+		expect(titleJob?.[0]).toMatchObject({ kind: "text", profile: "title-de", language: "de" });
+		expect(db.recordings.get("1")).toMatchObject({ status: "done", title: "Knie-OP Kontrolle, Schwellung Sprunggelenk", title_auto: false });
 	});
 
 	it("keeps a rename made while the job completes", async () => {

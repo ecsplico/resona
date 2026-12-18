@@ -74,7 +74,7 @@ The worker reaches the external Resona hub over the network via `RESONA_API_URL`
 (default `http://host.docker.internal:7710`) and authenticates with
 `RESONA_API_KEY`, a **required** org-bound hub client token. Optional:
 `WORKER_ENGINE` (empty = hub default), `WORKER_POLL_INTERVAL`, `WORKER_BATCH`,
-`WORKER_STALE_MINUTES` (see `worker/README.md`). **Set `DIRECTUS_TOKEN` in `.env`
+`WORKER_STALE_MINUTES`, `WORKER_TITLE_PROFILE` (see `worker/README.md`). **Set `DIRECTUS_TOKEN` in `.env`
 before `up`** (e.g. `openssl rand -hex 24`) — `directus-bootstrap` pins it as the
 worker's static token and the worker won't start without it. Bootstrapping
 (collections + user role + worker token) is automatic and idempotent; see

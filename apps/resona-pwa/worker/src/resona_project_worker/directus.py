@@ -62,8 +62,11 @@ class DirectusClient:
         resp.raise_for_status()
         return resp.json()["data"]
 
-    async def set_auto_title(self, collection: str, item_id: str, title: str) -> bool:
+    async def set_auto_title(
+        self, collection: str, item_id: str, title: str, *, final: bool = True,
+    ) -> bool:
         """Replace an auto-generated title, unless the user renamed the row meanwhile.
+        `final=False` keeps `title_auto` set, so a better auto title may still replace it.
 
         A filtered batch update applies only while the stored row still has
         `title_auto` true, so a rename between the caller's read and this write
@@ -75,7 +78,7 @@ class DirectusClient:
             f"{self.base_url}/items/{collection}",
             json={
                 "query": {"filter": {"id": {"_eq": item_id}, "title_auto": {"_eq": True}}},
-                "data": {"title": title, "title_auto": False},
+                "data": {"title": title, "title_auto": not final},
             },
         )
         resp.raise_for_status()

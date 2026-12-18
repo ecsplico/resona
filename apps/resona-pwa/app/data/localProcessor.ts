@@ -14,7 +14,8 @@ import {
 	replaceAutoTitle,
 	upsertTranscript,
 } from "~/data/localStore";
-import { deriveTitle } from "~/utils/titleSuggestion";
+import { useTitleJob } from "~/composables/useTitleJob";
+import { deriveTitle, meaningfulWordCount, TITLE_REFINE_MIN_WORDS } from "~/utils/titleSuggestion";
 import {
 	postprocessDone,
 	postprocessErrorMessage,
@@ -181,17 +182,39 @@ async function poll(spec: Spec, row: Row, hub: ReturnType<typeof useHub>): Promi
 			engine: job.candidate?.engine,
 			provenance: result.provenance,
 		});
+		// The rule title first (flagged while a model title is to come): closing the app
+		// during the model job then leaves it, never the placeholder.
+		const ruleTitle = (row as Recording).title_auto ? await writeRuleTitle(row.id, result.markdown) : null;
 		await spec.patch(row.id, { status: "done", hub_job_id: null, hub_job_key: null });
-		// `title_auto` is re-checked inside the write, so a rename during completion wins.
-		const title = (row as Recording).title_auto ? deriveTitle(result.markdown) : null;
-		if (title !== null) await replaceAutoTitle(row.id, title);
 		// A text job still running on the previous transcript would write stale output.
 		if (supersededJob !== null) await deleteJobQuietly(hub, supersededJob);
+		if (ruleTitle !== null) {
+			await deleteJobQuietly(hub, jobId);
+			const language = (row as Recording).language;
+			const modelTitle = await useTitleJob().suggestTitleRemote(result.markdown, language ? { language } : {});
+			// `title_auto` is re-checked inside the write, so a rename meanwhile wins.
+			await replaceAutoTitle(row.id, modelTitle ?? ruleTitle);
+			return;
+		}
 	}
 	else {
 		await spec.patch(row.id, { markdown: result.markdown, pages: result.pages, provenance: result.provenance, status: "done", hub_job_id: null, hub_job_key: null });
 	}
 	await deleteJobQuietly(hub, jobId);
+}
+
+/**
+ * Replaces the placeholder title of a recording saved without one by the rule title of
+ * the transcript's first sentence. When the text is long enough for the hub `title-de`
+ * model (whole transcript, excerpts of a long one), the flag stays and the rule title is
+ * returned for the model to replace; else (or after a rename, or without usable words) null.
+ */
+async function writeRuleTitle(id: string, markdown: string): Promise<string | null> {
+	const ruleTitle = deriveTitle(markdown);
+	if (ruleTitle === null) return null;
+	const refine = meaningfulWordCount(markdown) >= TITLE_REFINE_MIN_WORDS;
+	const written = await replaceAutoTitle(id, ruleTitle, { final: !refine });
+	return refine && written ? ruleTitle : null;
 }
 
 async function isolated(work: () => Promise<void>): Promise<void> {

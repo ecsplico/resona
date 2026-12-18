@@ -11,6 +11,8 @@
  * The API is not exposed in Web Workers, so this runs on the page.
  */
 
+import { excerptForTitle } from "~/utils/titleExcerpt";
+
 export type TitleModelAvailability = "unsupported" | "unavailable" | "downloadable" | "downloading" | "available";
 
 interface LanguageModelSession {
@@ -35,12 +37,13 @@ interface LanguageModelApi {
 // heuristic); two words of slack keep a good but slightly wordy answer.
 const REFINED_MAX_CHARS = 60;
 const REFINED_MAX_WORDS = 8;
-/** Transcript characters handed to the model; the start of a dictation names its subject. */
-const PROMPT_MAX_CHARS = 2000;
+/** Transcript characters handed to the model; a longer dictation goes as excerpts of start, middle and end. */
+const PROMPT_MAX_CHARS = 4000;
 
 const SYSTEM_PROMPT = "Du formulierst Titel für ärztliche Diktate. Antworte ausschließlich mit einem kurzen deutschen Titel "
 	+ "aus zwei bis sechs Wörtern, höchstens 60 Zeichen, ohne Anführungszeichen, ohne Satzzeichen am Ende, ohne Erklärung. "
-	+ "Beispiel: Knie-TEP Kontrolle rechts";
+	+ "Der Titel beschreibt das Thema des ganzen Diktats. Bei langen Diktaten stehen nur Auszüge aus Anfang, Mitte und Ende da, "
+	+ "getrennt durch […]. Beispiel: Knie-TEP Kontrolle rechts";
 
 // Function words of English and the Romance languages that never occur in a
 // German title (words shared with German, e.g. "des", "du", "per", are left out).
@@ -123,7 +126,7 @@ export function acceptRefinedTitle(raw: string): string | null {
  */
 export async function refineTitle(text: string, opts: { language: string; signal: AbortSignal }): Promise<string | null> {
 	const lm = languageModel();
-	const input = text.trim().slice(0, PROMPT_MAX_CHARS);
+	const input = excerptForTitle(text, PROMPT_MAX_CHARS);
 	if (!lm || !input || opts.signal.aborted) {
 		return null;
 	}

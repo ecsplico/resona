@@ -82,6 +82,7 @@ null keep their audio. A failure is logged and retried next cycle.
 | `WORKER_POLL_INTERVAL` | `5` | seconds between cycles |
 | `WORKER_BATCH` | `5` | max pending rows submitted per collection per cycle |
 | `WORKER_STALE_MINUTES` | `15` | reclaim threshold for active rows without a job |
+| `WORKER_TITLE_PROFILE` | `title-de` | hub profile that titles recordings saved without a title (whole transcript, long ones as excerpts); empty = rule title only |
 | `LOGLEVEL` | `info` | |
 
 ## Development

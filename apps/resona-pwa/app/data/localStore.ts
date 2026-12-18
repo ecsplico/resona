@@ -142,9 +142,16 @@ export async function patchRecordingInternal(id: string, patch: Partial<Recordin
 /**
  * Replaces a placeholder title with one derived from the transcript, only while the
  * row still has `title_auto` (checked in the same transaction, so a rename wins).
+ * `final: false` keeps the flag, so a better auto title may still replace it.
+ * Resolves whether the row was updated.
  */
-export async function replaceAutoTitle(id: string, title: string): Promise<void> {
-	await patchRow<LocalRecording>(db().recordings, id, { title, title_auto: false }, null, row => row.title_auto === true);
+export async function replaceAutoTitle(id: string, title: string, { final = true }: { final?: boolean } = {}): Promise<boolean> {
+	let written = false;
+	await patchRow<LocalRecording>(db().recordings, id, { title, title_auto: !final }, null, (row) => {
+		written = row.title_auto === true;
+		return written;
+	});
+	return written;
 }
 
 /** Processor-side patch of any document field; a no-op when the document was deleted meanwhile. */
