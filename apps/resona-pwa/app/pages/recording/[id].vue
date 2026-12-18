@@ -399,17 +399,22 @@ type PttEditorRef = {
 } | null;
 
 const editorRef = ref<PttEditorRef>(null);
-const pttState = ref<"idle" | "recording" | "transcribing">("idle");
+// The microphone of push-to-talk: opening, recording while held, stopping. It is
+// free again as soon as the audio is taken; transcriptions run on behind it, each
+// for its own chip, so the next hold (or tap) need not wait for them.
+const pttState = ref<"idle" | "opening" | "recording" | "stopping">("idle");
+// Dictations taken from the microphone whose text has not landed yet.
+const pttPending = ref(0);
+const pttBusy = computed(() => pttState.value !== "idle" || pttPending.value > 0);
 const pttError = ref<string | null>(null);
 const pttRecorder = useRecorder();
 const pttDiag = usePttDiagnostics();
-// The chip of the dictation in flight (null: none).
+// The chip of the dictation on the microphone (null: none).
 let pttPart: string | null = null;
 let pttSeq = 0;
 
-function dropPttPart(): void {
-	if (pttPart) editorRef.value?.removeDictationPart(pttPart);
-	pttPart = null;
+function dropPttPart(partId: string | null): void {
+	if (partId) editorRef.value?.removeDictationPart(partId);
 }
 
 /**
@@ -418,9 +423,7 @@ function dropPttPart(): void {
  * typing around it stays unsaved. Without the chip (the editor was closed
  * meanwhile) the text goes to the end as a new paragraph.
  */
-function landPttText(text: string): void {
-	const partId = pttPart;
-	pttPart = null;
+function landPttText(partId: string | null, text: string): void {
 	const placed = partId ? editorRef.value?.resolveDictationPart(partId, text) ?? null : null;
 	if (!text) return;
 	if (placed) {
@@ -445,6 +448,7 @@ const pttKeyLabel = isMac ? "ctrl" : "Strg";
 
 async function startDictation(): Promise<void> {
 	if (pttState.value !== "idle" || redict.recording.value) return;
+	pttState.value = "opening";
 	pttError.value = null;
 	pttStopWanted = false;
 	// Dictation inserts at the caret, so the rendered view gives way to the editor.
@@ -465,7 +469,9 @@ async function startDictation(): Promise<void> {
 		if (pttStopWanted) void stopDictation();
 	}
 	catch (err) {
-		dropPttPart();
+		dropPttPart(pttPart);
+		pttPart = null;
+		pttState.value = "idle";
 		pttDiag.record("mic", false, describeError(err));
 		pttError.value = "Mikrofon nicht verfügbar.";
 	}
@@ -474,21 +480,39 @@ async function startDictation(): Promise<void> {
 async function stopDictation(): Promise<void> {
 	pttStopWanted = false;
 	if (pttState.value !== "recording") return;
-	pttState.value = "transcribing";
-	if (pttPart) editorRef.value?.setDictationPartStatus(pttPart, "transcribing");
-	const blob = await pttRecorder.stop();
-	if (!blob || blob.size === 0) {
-		dropPttPart();
-		pttDiag.record("record", false, "Leere Aufnahme (0 Bytes) — MediaRecorder hat keine Daten geliefert.");
+	pttState.value = "stopping";
+	const partId = pttPart;
+	if (partId) editorRef.value?.setDictationPartStatus(partId, "transcribing");
+	pttPending.value += 1;
+	try {
+		await transcribeDictation(partId);
+	}
+	finally {
+		pttPending.value -= 1;
+	}
+}
+
+// Takes the audio off the microphone (freeing it for the next dictation), then
+// transcribes it and lands the text at the chip `partId`.
+async function transcribeDictation(partId: string | null): Promise<void> {
+	let blob: Blob | null;
+	try {
+		blob = await pttRecorder.stop();
+	}
+	finally {
+		pttPart = null;
 		pttState.value = "idle";
+	}
+	if (!blob || blob.size === 0) {
+		dropPttPart(partId);
+		pttDiag.record("record", false, "Leere Aufnahme (0 Bytes) — MediaRecorder hat keine Daten geliefert.");
 		return;
 	}
 	const hub = useHub();
 	if (!hub.hasToken()) {
 		pttDiag.record("upload", false, "Kein Hub-Token – in Einstellungen → Verbindung eintragen");
 		pttError.value = "Transkription fehlgeschlagen.";
-		dropPttPart();
-		pttState.value = "idle";
+		dropPttPart(partId);
 		return;
 	}
 	let recordedFailure = false;
@@ -510,28 +534,26 @@ async function stopDictation(): Promise<void> {
 		}
 		pttDiag.record("upload", true, `${blob.size}B Audio → ${rawText.length} Zeichen`);
 		const text = rawText.trim();
-		landPttText(text);
+		landPttText(partId, text);
 	}
 	catch (err) {
 		if (!recordedFailure) {
 			pttDiag.record("upload", false, describeError(err));
 		}
 		pttError.value = "Transkription fehlgeschlagen.";
-		dropPttPart();
-	}
-	finally {
-		pttState.value = "idle";
+		dropPttPart(partId);
 	}
 }
 
 // The record button: holding it (or the left Ctrl key) dictates at the caret while
 // held, or at the end of the text when not editing. A release that comes while
 // the microphone is still opening stops the dictation as soon as it records.
+// Earlier dictations still transcribing never block the next one.
 let pttStopWanted = false;
 
 function releaseDictation(): void {
 	if (pttState.value === "recording") void stopDictation();
-	else if (pttPart) pttStopWanted = true;
+	else if (pttState.value === "opening") pttStopWanted = true;
 }
 
 function onKeyDown(e: KeyboardEvent): void {
@@ -542,7 +564,7 @@ function onKeyDown(e: KeyboardEvent): void {
 }
 
 function onKeyUp(e: KeyboardEvent): void {
-	if (e.code === pttKeyCode && pttPart) {
+	if (e.code === pttKeyCode && (pttState.value === "opening" || pttState.value === "recording")) {
 		e.preventDefault();
 		releaseDictation();
 	}
@@ -550,8 +572,7 @@ function onKeyUp(e: KeyboardEvent): void {
 
 const recordLabel = computed(() => {
 	if (pttState.value === "recording") return "Diktat läuft – loslassen zum Einfügen";
-	if (pttState.value === "transcribing") return "Diktat wird transkribiert…";
-	return `Aufnehmen: tippen hängt an, halten (oder ${pttKeyLabel}) diktiert an der Cursorposition`;
+	return `Aufnehmen: tippen nimmt mit Pause und Stopp auf, halten (oder ${pttKeyLabel}) diktiert an der Cursorposition`;
 });
 // A profile run replaces the text as a whole: nothing is recorded into it meanwhile.
 const canRecord = computed(() => canEdit.value && !postprocessing.value);
@@ -588,7 +609,7 @@ const redictUnsettled = computed(() => redict.busy.value || redict.parts.value.l
 const postprocessBlocked = computed(() => {
 	if (dirty.value) return "Erst speichern oder verwerfen, dann nachbearbeiten.";
 	if (edit.saving.value) return "Der Text wird noch gespeichert.";
-	if (pttState.value !== "idle" || redictUnsettled.value) return "Erst die laufende Aufnahme abschließen.";
+	if (pttBusy.value || redictUnsettled.value) return "Erst die laufende Aufnahme abschließen.";
 	return null;
 });
 
@@ -605,6 +626,7 @@ function noteRecordPress(): void {
 }
 
 async function startRedictation(): Promise<void> {
+	// Dictations still transcribing do not block a part: only the microphone does.
 	if (redict.recording.value || pttState.value !== "idle") return;
 	redictNotice.value = null;
 	// Also the part's row id, so the chip and the stored part are one.
@@ -760,7 +782,7 @@ const FAILED_LEAVE = "Ein Nachdiktat konnte nicht gespeichert werden und geht be
 function confirmLeave(): boolean {
 	if (redict.busy.value) return window.confirm(REDICTATION_LEAVE);
 	if (redict.failed.value > 0) return window.confirm(FAILED_LEAVE);
-	if (pttState.value !== "idle") return window.confirm(DICTATION_LEAVE);
+	if (pttBusy.value) return window.confirm(DICTATION_LEAVE);
 	return true;
 }
 
@@ -815,7 +837,7 @@ onBeforeRouteUpdate((to, from) =>
 // Closing the tab or reloading with unsaved edits, a write still running or a
 // dictation in flight (useRedictation guards its own parts, failed ones included).
 function onBeforeUnload(e: BeforeUnloadEvent): void {
-	if (dirty.value || edit.saving.value || pttState.value !== "idle") {
+	if (dirty.value || edit.saving.value || pttBusy.value) {
 		e.preventDefault();
 	}
 }
@@ -1001,7 +1023,7 @@ onUnmounted(() => {
 						:aria-label="edit.saving.value ? 'Speichert…' : 'Speichern'"
 						:title="edit.saving.value ? 'Speichert…' : 'Speichern'"
 						:aria-busy="edit.saving.value"
-						:disabled="edit.saving.value || pttState !== 'idle' || postprocessing"
+						:disabled="edit.saving.value || pttBusy || postprocessing"
 						data-testid="save-transcript"
 						@click="saveAndClose"
 					>
@@ -1536,8 +1558,6 @@ onUnmounted(() => {
 					v-if="canRecord"
 					:label="recordLabel"
 					:active="pttState === 'recording'"
-					:busy="pttState === 'transcribing'"
-					:disabled="pttState === 'transcribing'"
 					data-testid="record"
 					@press="noteRecordPress"
 					@tap="startRedictation"
@@ -1552,8 +1572,6 @@ onUnmounted(() => {
 				<HRecordButton
 					:label="recordLabel"
 					:active="pttState === 'recording'"
-					:busy="pttState === 'transcribing'"
-					:disabled="pttState === 'transcribing'"
 					data-testid="record"
 					@press="noteRecordPress"
 					@tap="startRedictation"

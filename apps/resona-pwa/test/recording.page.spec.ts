@@ -690,6 +690,39 @@ describe("recording detail page", () => {
 			expect(store.updateTranscript).toHaveBeenLastCalledWith("t-1", { text: "Hallo Welt diktiert " });
 		});
 
+		it("a second hold dictates while the first still transcribes; each lands at its own chip", async () => {
+			const replies = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+			let call = 0;
+			globalThis.fetch = vi.fn(() => replies[call++]!.promise) as unknown as typeof fetch;
+			const w = await mountSuspended(RecordingPage);
+			await holdRecord(w);
+			await releaseRecord(w);
+			expect(area(w).dataset.dictationParts).toMatch(/^ptt-\d+:transcribing$/);
+			expect(w.find("[data-testid=\"record\"]").attributes("disabled")).toBeUndefined();
+
+			await holdRecord(w);
+			expect(area(w).dataset.dictationParts).toMatch(/^ptt-\d+:transcribing ptt-\d+:recording$/);
+			await releaseRecord(w);
+			expect(area(w).dataset.dictationParts).toMatch(/^ptt-\d+:transcribing ptt-\d+:transcribing$/);
+
+			const json = (text: string) => new Response(JSON.stringify({ text }), { status: 200, headers: { "Content-Type": "application/json" } });
+			replies[1]!.resolve(json("zwei"));
+			await vi.waitFor(() => expect(area(w).value).toContain("zwei"));
+			replies[0]!.resolve(json("eins"));
+			await vi.waitFor(() => expect(area(w).value).toBe("Hallo Welt eins zwei "));
+			expect(area(w).dataset.dictationParts).toBe("");
+		});
+
+		it("a tap while a dictation transcribes opens the record bar", async () => {
+			globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+			const w = await mountSuspended(RecordingPage);
+			await holdRecord(w);
+			await releaseRecord(w);
+			await tapRecord(w);
+			expect(w.find("[data-testid=\"record-bar-label\"]").text()).toBe("Nachdiktat");
+			expect(w.find("[data-testid=\"stop\"]").exists()).toBe(true);
+		});
+
 		it("asks before leaving while a dictation is still transcribing", async () => {
 			const confirm = vi.fn(() => false);
 			vi.stubGlobal("confirm", confirm);
