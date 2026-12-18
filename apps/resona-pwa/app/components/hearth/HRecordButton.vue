@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// The dock's record button. A tap emits `tap`; holding it for `HOLD_MS` emits
-// `hold-start`, and releasing it after that `hold-end`. A keyboard press (Enter,
+// The dock's record button. A tap emits `tap` (the page opens the record bar with
+// pause and stop); holding it for `HOLD_MS` emits `hold-start` (push-to-talk while
+// held), and releasing it after that `hold-end`. A keyboard press (Enter,
 // Space) is a tap. `press` comes first on every pointer press, before any focus
 // moves; `mousedown` is prevented, so the editor keeps its focus and caret anyway.
 import { onBeforeUnmount } from "vue";
 
-const props = defineProps<{ active?: boolean; busy?: boolean; disabled?: boolean; label: string }>();
+const props = defineProps<{ active?: boolean; disabled?: boolean; label: string }>();
 const emit = defineEmits<{ "press": []; "tap": []; "hold-start": []; "hold-end": [] }>();
 
 const HOLD_MS = 400;
@@ -66,7 +67,7 @@ onBeforeUnmount(onCancel);
 	<button
 		type="button"
 		class="h-rec"
-		:class="{ 'h-rec--active': active, 'h-rec--busy': busy }"
+		:class="{ 'h-rec--active': active }"
 		:disabled="disabled"
 		:aria-label="label"
 		:title="label"
@@ -111,7 +112,6 @@ onBeforeUnmount(onCancel);
 .h-rec { width:52px; height:52px; flex:0 0 auto; border:none; border-radius:50%; background:var(--accent); color:var(--white); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:var(--shadow-lift); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; transition:background var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease); }
 .h-rec:hover:not(:disabled) { background:var(--accent-hover); }
 .h-rec--active { background:var(--accent-hover); transform:scale(1.08); box-shadow:0 0 0 6px var(--accent-soft), var(--shadow-lift); }
-.h-rec--busy { opacity:0.65; cursor:default; }
-.h-rec:disabled:not(.h-rec--busy) { opacity:0.45; cursor:default; }
+.h-rec:disabled { opacity:0.45; cursor:default; }
 @media (prefers-reduced-motion:reduce) { .h-rec { transition:none; } .h-rec--active { transform:none; } }
 </style>
