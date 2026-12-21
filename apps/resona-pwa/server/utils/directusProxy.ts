@@ -8,7 +8,7 @@ import { appendResponseHeader, createError, getRequestURL, proxyRequest } from "
 
 const ALLOWED = [
 	/^\/auth\/(login|refresh|logout)(\/|$)/,
-	/^\/items\/(recordings|transcripts|documents)(\/|$)/,
+	/^\/items\/(recordings|recording_parts|transcripts|transcript_corrections|documents)(\/|$)/,
 	/^\/files(\/|$)/,
 	/^\/assets\/[\w-]+$/,
 	/^\/users\/me$/,

@@ -17,6 +17,10 @@ async function uploadFile(file: Blob, filename: string): Promise<string> {
 	return uploaded.id;
 }
 
+// A part's audio uploaded for a row that then failed: a retry sends the same Blob
+// and reuses the file instead of uploading it again (the user role cannot delete files).
+const partFiles = new WeakMap<Blob, string>();
+
 export function createDirectusStore(): DataStore {
 	return {
 		mode: "directus",
@@ -184,9 +188,15 @@ export function createDirectusStore(): DataStore {
 
 		// `status` is sent although it is the default: the `user` policy validates it on create.
 		async createPart(input, audio, filename) {
-			const fileId = await uploadFile(audio, filename);
+			let fileId = partFiles.get(audio);
+			if (!fileId) {
+				fileId = await uploadFile(audio, filename);
+				partFiles.set(audio, fileId);
+			}
 			const { client } = useDirectus();
-			return await client.request(createItem("recording_parts", { ...input, audio: fileId, status: "pending" })) as RecordingPart;
+			const row = await client.request(createItem("recording_parts", { ...input, audio: fileId, status: "pending" })) as RecordingPart;
+			partFiles.delete(audio);
+			return row;
 		},
 
 		async updatePart(id, patch) {
