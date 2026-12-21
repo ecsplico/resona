@@ -35,6 +35,20 @@ function proxy(cookieDomain: string) {
 	)));
 }
 
+describe("/directus proxy, allow-list", () => {
+	// Every collection the Directus data store writes; a missing one 404s in the
+	// proxy only and never reaches Directus (re-dictation parts were lost this way).
+	it.each(["recordings", "recording_parts", "transcripts", "transcript_corrections", "documents"])("forwards /items/%s", async (collection) => {
+		const res = await proxy("")(new Request(`https://resona.ecsplico.de/items/${collection}`, { method: "POST" }));
+		expect(res.status).not.toBe(404);
+	});
+
+	it("refuses collections outside the list", async () => {
+		const res = await proxy("")(new Request("https://resona.ecsplico.de/items/directus_users"));
+		expect(res.status).toBe(404);
+	});
+});
+
 describe("/directus proxy, SSO callback", () => {
 	it("with a cookie domain: expires the stale host-only refresh cookie after Directus' own", async () => {
 		const res = await proxy("ecsplico.de")(new Request(`https://resona.ecsplico.de${CALLBACK}`));

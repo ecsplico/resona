@@ -129,6 +129,25 @@ describe("createDirectusStore", () => {
 		expect(state.createItem).toHaveBeenCalledWith("documents", { title: "Brief", file: "file-9", status: "pending" });
 	});
 
+	it("createPart retried after a failed create reuses the uploaded file", async () => {
+		const audio = new Blob(["webm"], { type: "audio/webm" });
+		const part = { id: "p1", recording: "r1", seq: 1, language: "de", profile: "default", anchor_offset: null, anchor_text_sha: null };
+		const store = createDirectusStore();
+		state.request.mockResolvedValueOnce({ id: "file-7" }).mockRejectedValueOnce(new Error("offline"));
+		await expect(store.createPart(part, audio, "x-nachdiktat.webm")).rejects.toThrow("offline");
+		state.request.mockResolvedValueOnce({ id: "p1" });
+		expect(await store.createPart(part, audio, "x-nachdiktat.webm")).toEqual({ id: "p1" });
+		expect(state.uploadFiles).toHaveBeenCalledTimes(1);
+		expect(state.createItem).toHaveBeenLastCalledWith("recording_parts", { ...part, audio: "file-7", status: "pending" });
+		// A failed upload is not remembered: the next attempt uploads.
+		state.request.mockRejectedValueOnce(new Error("offline"));
+		const other = new Blob(["webm2"]);
+		await expect(store.createPart(part, other, "y.webm")).rejects.toThrow("offline");
+		state.request.mockResolvedValueOnce({ id: "file-8" }).mockResolvedValueOnce({ id: "p1" });
+		await store.createPart(part, other, "y.webm");
+		expect(state.uploadFiles).toHaveBeenCalledTimes(3);
+	});
+
 	it("audioUrl returns null without a file", async () => {
 		const store = createDirectusStore();
 		expect(await store.audioUrl({ id: "r", title: "", language: "de", profile: "p", status: "done", source: "batch" })).toBeNull();
