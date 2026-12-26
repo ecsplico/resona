@@ -4259,7 +4259,8 @@ error after it ends the body early and is logged on the hub.</p>
 <h4 id="live-ws-v1listen">Live: <code>WS /v1/listen</code><a class="headerlink" href="#live-ws-v1listen" title="Permanent link">&para;</a></h4>
 <p>Deepgram's live streaming protocol; the Deepgram SDKs work against it with the hub URL and
 <code>Authorization: Token &lt;org credential&gt;</code> (also <code>Bearer</code>, <code>X-API-Key</code>, <code>?token=</code>/<code>?api_key=</code>).
-<code>GET /v1/listen/engines</code> lists the engines the organization can stream.</p>
+<code>GET /v1/listen/engines</code> lists the engines the organization can stream; <code>turn_events: true</code> marks
+the ones that report turns (today the cloud engine <code>deepgram</code>; local engines <code>false</code>).</p>
 <table>
 <thead>
 <tr>
@@ -4293,22 +4294,34 @@ error after it ends the body early and is logged on the hub.</p>
 <td>Interim <code>Results</code> (<code>is_final: false</code>)</td>
 </tr>
 <tr>
+<td><code>endpointing</code>, <code>utterance_end_ms</code>, <code>vad_events</code>, <code>smart_format</code></td>
+<td>Turn detection: passed to the provider of an engine with <code>turn_events</code> (<code>endpointing</code> = <code>true</code>/<code>false</code> or milliseconds of silence, <code>utterance_end_ms</code> = milliseconds &gt; 0); there an invalid value closes the socket with an <code>Error</code> frame and <code>1003</code>. Local engines and other providers ignore them, whatever their value</td>
+</tr>
+<tr>
 <td><code>profile</code>, <code>private</code></td>
 <td>Resona: postprocess profile for final transcripts; <code>private=false</code> allows cloud providers (needs <code>cloud_enabled</code>)</td>
 </tr>
 <tr>
-<td><code>smart_format</code>, <code>punctuate</code>, <code>endpointing</code>, <code>vad_events</code>, <code>utterances</code>, <code>diarize</code>, <code>filler_words</code>, <code>mip_opt_out</code></td>
+<td><code>punctuate</code>, <code>utterances</code>, <code>diarize</code>, <code>filler_words</code>, <code>mip_opt_out</code></td>
 <td>Accepted and ignored</td>
 </tr>
 </tbody>
 </table>
-<p>Final <code>Results</code> carry <code>is_final: true</code> and <code>speech_final: true</code>, interim ones both <code>false</code>.
+<p>Final <code>Results</code> carry <code>is_final: true</code> and <code>speech_final: true</code>, interim ones both <code>false</code>. On an
+engine with <code>turn_events</code> opened with <code>endpointing</code>, <code>utterance_end_ms</code> or <code>vad_events</code>,
+<code>speech_final</code> is the provider's (end of speech after <code>endpointing</code>; a final that ends the speech
+without words is sent with an empty transcript), and the provider's <code>SpeechStarted</code> (with
+<code>vad_events=true</code>) and <code>UtteranceEnd</code> (with <code>utterance_end_ms</code>) messages are forwarded unchanged:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;SpeechStarted&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;timestamp&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.24</span><span class="p">}</span>
+<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;UtteranceEnd&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;last_word_end&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.08</span><span class="p">}</span>
+</code></pre></div>
+<p><code>private=true</code> (the default) never reaches a cloud engine, turn-detection params included.
 <code>CloseStream</code> (or <code>Finalize</code>) flushes the engine (after <code>ffmpeg</code> drained); the closing <code>Metadata</code>
 names the engine in <code>engine</code> and <code>model_info</code>.</p>
 <h4 id="prerecorded-post-v1listen">Prerecorded: <code>POST /v1/listen</code><a class="headerlink" href="#prerecorded-post-v1listen" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>POST /v1/listen?language=de
-<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>Content-Type: audio/webm
-<a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>&lt;audio bytes&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>POST /v1/listen?language=de
+<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>Content-Type: audio/webm
+<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>&lt;audio bytes&gt;
 </code></pre></div>
 <p>Deepgram's prerecorded API as an adapter onto the job path, exactly like
 <code>POST /v1/audio/transcriptions</code>: same admission, sync wait (<code>RESONA_SYNC_WAIT_SECONDS</code>), optional
@@ -4317,15 +4330,15 @@ audio (any container), or headerless PCM with <code>encoding=linear16&amp;sample
 the hub wraps into WAV. Query params: <code>language</code>, <code>model</code>/<code>engine</code> (same rule as live), <code>profile</code>,
 <code>private</code> (default <code>true</code>), <code>diarize</code>; <code>detect_language</code>, <code>keyterm</code> (batch jobs take vocabulary
 from the profile's <code>initial_prompt</code>) and the other Deepgram flags are accepted and ignored.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="p">{</span>
-<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="w">  </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;request_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;42&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;duration&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">3.2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channels&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
-<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="w">               </span><span class="nt">&quot;model_info&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;engine&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;faster-whisper&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;large-v3&quot;</span><span class="p">}},</span>
-<a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a><span class="w">  </span><span class="nt">&quot;results&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="w">    </span><span class="nt">&quot;channels&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;detected_language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;de&quot;</span><span class="p">,</span>
-<a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a><span class="w">                  </span><span class="nt">&quot;alternatives&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;transcript&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Das ist ein Test.&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;confidence&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;words&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]}]}],</span>
-<a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a><span class="w">    </span><span class="nt">&quot;utterances&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;start&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;end&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">3.2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;transcript&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Das ist ein Test.&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">}]</span>
-<a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a><span class="w">  </span><span class="p">}</span>
-<a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="p">{</span>
+<a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="w">  </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;request_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;42&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;duration&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">3.2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channels&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="w">               </span><span class="nt">&quot;model_info&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;engine&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;faster-whisper&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;large-v3&quot;</span><span class="p">}},</span>
+<a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a><span class="w">  </span><span class="nt">&quot;results&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a><span class="w">    </span><span class="nt">&quot;channels&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;detected_language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;de&quot;</span><span class="p">,</span>
+<a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a><span class="w">                  </span><span class="nt">&quot;alternatives&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;transcript&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Das ist ein Test.&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;confidence&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;words&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]}]}],</span>
+<a id="__codelineno-26-7" name="__codelineno-26-7" href="#__codelineno-26-7"></a><span class="w">    </span><span class="nt">&quot;utterances&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;start&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;end&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">3.2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;transcript&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Das ist ein Test.&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">}]</span>
+<a id="__codelineno-26-8" name="__codelineno-26-8" href="#__codelineno-26-8"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-26-9" name="__codelineno-26-9" href="#__codelineno-26-9"></a><span class="p">}</span>
 </code></pre></div>
 <p><code>request_id</code> is the job ID; <code>transcript</code> is the job's Markdown; <code>words</code> stays empty (job results
 carry segment timestamps only); diarized utterances carry a 0-based <code>speaker</code>. Clients:
@@ -4339,28 +4352,28 @@ of steps (replacements, LLM formatting, structured extraction). Named profiles a
 replacements automatically.</p>
 <p>See <a href="../../guide/postprocessing/">Postprocessing Profiles</a> for the profile file format.</p>
 <h4 id="list-profiles">List profiles<a class="headerlink" href="#list-profiles" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>GET /profiles/
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>GET /profiles/
 </code></pre></div>
 <p>Returns an array of profile summaries:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="p">[</span>
-<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a><span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Bundled German medical dictation defaults&quot;</span><span class="p">},</span>
-<a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;medical-de&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;German medical dictation with LLM formatting&quot;</span><span class="p">}</span>
-<a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a><span class="p">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="p">[</span>
+<a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;default&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Bundled German medical dictation defaults&quot;</span><span class="p">},</span>
+<a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a><span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;medical-de&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;German medical dictation with LLM formatting&quot;</span><span class="p">}</span>
+<a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a><span class="p">]</span>
 </code></pre></div>
 <h4 id="get-profile">Get profile<a class="headerlink" href="#get-profile" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>GET /profiles/{name}
+<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>GET /profiles/{name}
 </code></pre></div>
 <p>Returns the full profile JSON as stored, include steps and all. Returns <code>404</code> if not found.</p>
 <p>With <code>?resolved=true</code> the response holds the flat profile a job would pin: every <code>include</code> step replaced by the steps of the profile it names (the organization's stored profile, else the bundled block), plus <code>includes: [{name, revision}]</code> in first-use order (revision <code>0</code> for a bundled block). A stored composition that no longer resolves answers <code>409 stored_profile_invalid</code>. See <a href="../../adr/0002-profile-composition-resolves-at-admission/">ADR 0002</a>.</p>
 <h4 id="create-or-replace-profile">Create or replace profile<a class="headerlink" href="#create-or-replace-profile" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>PUT /profiles/{name}
-<a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>Content-Type: application/json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>PUT /profiles/{name}
+<a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>Content-Type: application/json
 </code></pre></div>
 <p>Upload a profile object. The <code>name</code> field in the body must match the URL <code>{name}</code>. Returns the
 stored profile. A body whose <code>include</code> steps do not resolve, form a cycle or nest deeper than four
 levels, or that would break a stored profile including it, is refused with <code>422 invalid_profile</code>.</p>
 <h4 id="delete-profile">Delete profile<a class="headerlink" href="#delete-profile" title="Permanent link">&para;</a></h4>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>DELETE /profiles/{name}
+<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>DELETE /profiles/{name}
 </code></pre></div>
 <p>Returns <code>{"ok": true}</code>. Returns <code>404</code> if not found, <code>409 profile_in_use</code> while another stored
 profile includes it.</p>
@@ -4476,7 +4489,7 @@ profile includes it.</p>
 </tbody>
 </table>
 <p>Error body:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="p">{</span><span class="nt">&quot;detail&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;human-readable message&quot;</span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="p">{</span><span class="nt">&quot;detail&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;human-readable message&quot;</span><span class="p">}</span>
 </code></pre></div>
 
 
