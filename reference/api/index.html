@@ -4315,9 +4315,29 @@ without words is sent with an empty transcript), and the provider's <code>Speech
 <div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;SpeechStarted&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;timestamp&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.24</span><span class="p">}</span>
 <a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;UtteranceEnd&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;last_word_end&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.08</span><span class="p">}</span>
 </code></pre></div>
-<p><code>private=true</code> (the default) never reaches a cloud engine, turn-detection params included.
-<code>CloseStream</code> (or <code>Finalize</code>) flushes the engine (after <code>ffmpeg</code> drained); the closing <code>Metadata</code>
-names the engine in <code>engine</code> and <code>model_info</code>.</p>
+<p><code>private=true</code> (the default) never reaches a cloud engine, turn-detection params included.</p>
+<table>
+<thead>
+<tr>
+<th>Control frame</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>{"type": "Finalize"}</code></td>
+<td>Flushes the audio sent so far into a final <code>Results</code> with <code>from_finalize: true</code> and keeps the stream open: audio sent afterwards is transcribed as a new segment. Local engine-servers of the same release always answer, also with an empty transcript; older ones get an empty <code>from_finalize</code> answer from the hub (their audio stays in the current segment). An empty answer from a cloud provider is forwarded too, but a provider may send nothing when no audio was buffered. ElevenLabs commits on every Finalize and may refuse very frequent commits with <code>commit_throttled</code>, which can close the session. With container audio (no <code>encoding</code>) the hub does not drain <code>ffmpeg</code> here, so audio sent shortly before <code>Finalize</code> may land in the next segment</td>
+</tr>
+<tr>
+<td><code>{"type": "KeepAlive"}</code></td>
+<td>Keeps a cloud stream open through a pause without audio: Deepgram gets its <code>KeepAlive</code>, ElevenLabs (no keepalive message) 100 ms of silence, which it bills as audio. Local engines never time out an idle stream, so it is ignored there</td>
+</tr>
+<tr>
+<td><code>{"type": "CloseStream"}</code></td>
+<td>Flushes the engine (after <code>ffmpeg</code> drained), sends the last <code>Results</code> and the closing <code>Metadata</code>, which names the engine in <code>engine</code> and <code>model_info</code>, then closes</td>
+</tr>
+</tbody>
+</table>
 <h4 id="prerecorded-post-v1listen">Prerecorded: <code>POST /v1/listen</code><a class="headerlink" href="#prerecorded-post-v1listen" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>POST /v1/listen?language=de
 <a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>Content-Type: audio/webm
