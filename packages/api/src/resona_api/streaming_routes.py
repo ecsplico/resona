@@ -14,10 +14,10 @@ official Deepgram SDK works against Resona unchanged for the core path:
     MP3) as binary WebSocket frames; container audio is decoded through an
     ``ffmpeg`` subprocess per socket.
   * Receive ``Results`` (interim + final) and a closing ``Metadata`` message
-    that names the engine used. Local engines mark every final
-    ``speech_final: true``; on a cloud engine that reports turns
-    (``turn_events`` in ``GET /v1/listen/engines``) ``speech_final`` is the
-    provider's, and its ``SpeechStarted`` / ``UtteranceEnd`` messages are
+    that names the engine used. Finals carry ``speech_final: true``; on an engine
+    that reports turns (``turn_events`` in ``GET /v1/listen/engines``: a cloud
+    provider, or a local engine-server with Silero VAD) opened with a turn param
+    ``speech_final`` is the engine's, and its ``SpeechStarted`` / ``UtteranceEnd`` messages are
     forwarded unchanged.
   * Control frames: ``Finalize`` flushes the audio sent so far into a final
     ``Results`` with ``from_finalize: true`` and keeps the stream open;
@@ -218,7 +218,8 @@ def asks_for_turns(options: dict | None) -> bool:
 
 
 def turn_detection_options(qp: QueryParams) -> dict | None:
-    """Deepgram turn-detection params of the query, typed, for a cloud stream's ``options``.
+    """Deepgram turn-detection params of the query, typed: a cloud stream's ``options``,
+    or (without ``smart_format``) a local engine-server's ``/ws/live`` query.
 
     ``endpointing`` (``false``/``true`` or milliseconds of silence that end speech),
     ``utterance_end_ms`` (milliseconds, > 0), ``vad_events`` and ``smart_format``;
@@ -808,7 +809,11 @@ async def _bridge(
 
             if mtype == "final" and msg.get("from_finalize"):
                 await client_ws.send_json(
-                    await _finalized_results(msg.get("delta") or "", pipeline, loop, channels)
+                    await _finalized_results(
+                        msg.get("delta") or "", pipeline, loop, channels,
+                        # A flush inside a turn does not end it.
+                        speech_final=False if turn_detection else None,
+                    )
                 )
             elif mtype in ("partial", "final"):
                 delta = (msg.get("delta") or "").strip()
@@ -964,13 +969,16 @@ def _control_type(text: str) -> str:
     return (payload.get("type") or "").lower()
 
 
-async def _finalized_results(text: str, pipeline, loop, channels: int) -> dict:
+async def _finalized_results(text: str, pipeline, loop, channels: int,
+                             speech_final: bool | None = None) -> dict:
     """The final ``Results`` of a client ``Finalize``: sent even when the flush found no
     speech, so the client knows the flush is done."""
     text = text.strip()
     if text:
         text = await _postprocess(text, pipeline, loop)
-    return deepgram_results(text, is_final=True, channels=channels, from_finalize=True)
+    return deepgram_results(
+        text, is_final=True, channels=channels, speech_final=speech_final, from_finalize=True,
+    )
 
 
 async def _cloud_control(text: str, session) -> bool:

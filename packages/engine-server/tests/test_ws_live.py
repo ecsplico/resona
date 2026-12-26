@@ -128,9 +128,28 @@ def test_finalize_with_turns_still_flushes_and_keeps_the_session_open(monkeypatc
         closing = ws.receive_json()
 
     assert started["type"] == "speech_started"
-    assert first == {"type": "final", "text": "eins", "delta": "eins", "from_finalize": True}
-    assert second == {"type": "final", "text": "eins zwei", "delta": "zwei", "from_finalize": True}
+    # A flush inside the turn does not end it.
+    assert first == {"type": "final", "text": "eins", "delta": "eins", "from_finalize": True,
+                     "speech_final": False}
+    assert second == {"type": "final", "text": "eins zwei", "delta": "zwei", "from_finalize": True,
+                      "speech_final": False}
     assert closing == {"type": "final", "text": "eins zwei", "delta": "", "speech_final": False}
+
+
+@pytest.mark.parametrize("endpointing", ["false", "2000"])
+def test_utterance_end_follows_the_words_it_ends(monkeypatch, live_client, endpointing):
+    """Without a turn end before it, the utterance end flushes its words first."""
+    monkeypatch.setattr(lt_mod, "get_transcriber", lambda *a, **k: _ScriptedEngine(["eins"]))
+    with live_client.websocket_connect(
+        f"/ws/live?language=de&endpointing={endpointing}&utterance_end_ms=1200"
+    ) as ws:
+        ws.send_json(_speech(0.32))
+        ws.send_json(_audio(1.3))
+        words = ws.receive_json()
+        utterance_end = ws.receive_json()
+
+    assert words == {"type": "final", "text": "eins", "delta": "eins", "speech_final": False}
+    assert utterance_end == {"type": "utterance_end", "last_word_end": 0.32}
 
 
 @pytest.mark.parametrize("param", ["endpointing=soon", "utterance_end_ms=0", "utterance_end_ms=x"])

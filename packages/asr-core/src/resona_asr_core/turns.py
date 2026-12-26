@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from resona_asr_core.audio import SAMPLE_RATE
+from .audio import SAMPLE_RATE
 
 FRAME_SAMPLES = 512
 SPEECH_THRESHOLD = 0.5

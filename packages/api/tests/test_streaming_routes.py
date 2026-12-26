@@ -1084,7 +1084,7 @@ def test_listen_local_turn_events_reach_the_client(turn_listen):
     assert empty_turn_end["speech_final"] is True
     assert empty_turn_end["channel"]["alternatives"][0]["transcript"] == ""
     # Finalize still flushes with from_finalize and the stream stays open until CloseStream.
-    assert finalized["from_finalize"] is True
+    assert finalized["from_finalize"] is True and finalized["speech_final"] is False
     assert finalized["channel"]["alternatives"][0]["transcript"] == "drei"
     assert [m["type"] for m in rest] == ["Metadata"]
     assert [m["type"] for m in engine_ws.sent] == ["audio"] * 4 + ["finalize", "stop"]

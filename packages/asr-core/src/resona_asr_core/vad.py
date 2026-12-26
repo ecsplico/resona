@@ -105,23 +105,34 @@ class SileroStream:
 
     Carries the model state and the 64-sample context from frame to frame, so the
     probabilities equal those faster-whisper's batch call computes over the whole
-    audio. Runs faster-whisper's ONNX encoder/decoder sessions (shared, CPU).
+    audio. Runs faster-whisper's ONNX sessions (shared, CPU): the encoder/decoder pair
+    of faster-whisper < 1.2, or the single session with ``h``/``c`` state of 1.2+.
     """
 
     def __init__(self) -> None:
         from faster_whisper.vad import get_vad_model
 
         model = get_vad_model()
-        self._encoder = model.encoder_session
-        self._decoder = model.decoder_session
-        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._session = getattr(model, "session", None)
+        if self._session is None:
+            self._encoder = model.encoder_session
+            self._decoder = model.decoder_session
+            self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        else:
+            self._h = np.zeros((1, 1, 128), dtype=np.float32)
+            self._c = np.zeros((1, 1, 128), dtype=np.float32)
         self._context = np.zeros(_CONTEXT_SAMPLES, dtype=np.float32)
 
     def __call__(self, frame: np.ndarray) -> float:
         window = np.concatenate([self._context, frame]).astype(np.float32)[None, :]
         self._context = window[0, -_CONTEXT_SAMPLES:].copy()
-        encoded = self._encoder.run(None, {"input": window})[0].reshape(1, -1)
-        out, self._state = self._decoder.run(None, {"input": encoded, "state": self._state})
+        if self._session is not None:
+            out, self._h, self._c = self._session.run(
+                None, {"input": window, "h": self._h, "c": self._c},
+            )
+        else:
+            encoded = self._encoder.run(None, {"input": window})[0].reshape(1, -1)
+            out, self._state = self._decoder.run(None, {"input": encoded, "state": self._state})
         return float(np.asarray(out).reshape(-1)[0])
 
 

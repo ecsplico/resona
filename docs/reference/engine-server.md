@@ -166,7 +166,7 @@ Query params `endpointing` (`true`, `false` or milliseconds of silence ≥ 0; de
 
 - `speech_started` when speech begins and no turn is open (`vad_events=true`).
 - Once the silence after the last speech reaches `endpointing`, the audio up to that point is flushed into one `final` with `speech_final: true`, sent also when `delta` is empty, and a new segment starts. With `endpointing=false` turns end silently.
-- `utterance_end` once that silence reaches `utterance_end_ms`.
+- `utterance_end` once that silence reaches `utterance_end_ms`. When no turn end flushed the words before it (`endpointing=false`, or longer than `utterance_end_ms`), the audio up to it is flushed first into a `final` with `speech_final: false`.
 - Every other `partial` and `final` carries `speech_final: false`; the `final` of `stop` has `speech_final: true` when it holds words.
 - `finalize` works as without turn params and leaves the turn state alone.
 

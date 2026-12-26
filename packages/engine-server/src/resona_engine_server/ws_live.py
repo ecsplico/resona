@@ -108,33 +108,48 @@ def _resample_to_16k(audio: np.ndarray, src_rate: int) -> np.ndarray:
 
 
 async def _finalize(websocket: WebSocket, transcriber: LiveTranscriber, lock: asyncio.Lock,
-                    marker: str = "from_finalize") -> None:
-    """Flush the buffered audio into one final carrying ``marker: true`` (``from_finalize``
-    for a client finalize, ``speech_final`` for the end of a turn); the session stays open."""
+                    fields: dict, then: dict | None = None) -> None:
+    """Flush the buffered audio into one final carrying ``fields`` (``from_finalize`` for a
+    client finalize, ``speech_final`` for turns), then send ``then`` if given, before any
+    later partial; the session stays open."""
     async with lock:  # after any transcription step in flight, before the next one
         result = await transcriber.finalize()
         await websocket.send_json({
             "type": "final",
             "text": transcriber.get_full_transcript(),
             "delta": result.confirmed_delta if result else "",
-            marker: True,
+            **fields,
         })
+        if then is not None:
+            await websocket.send_json(then)
 
 
 async def _feed_turns(websocket: WebSocket, transcriber: LiveTranscriber, detector: TurnDetector,
                       audio: np.ndarray, lock: asyncio.Lock) -> None:
     """Add ``audio`` to the transcriber, sending the turn events it completes in order.
-    The end of a turn flushes exactly the audio up to it: later audio starts the next."""
+    The end of a turn flushes exactly the audio up to it: later audio starts the next.
+    When no turn end came first (``endpointing`` off or longer than ``utterance_end_ms``),
+    an utterance end flushes the same way, so its words reach the client before it."""
+    options = detector.options
+    flush_at_utterance_end = options.utterance_end_ms is not None and (
+        options.endpointing_ms is None or options.endpointing_ms > options.utterance_end_ms
+    )
     taken = 0
-    for offset, event in detector.feed(audio):
-        if isinstance(event, TurnEnd):
-            transcriber.add_audio(audio[taken:offset])
-            taken = offset
-            await _finalize(websocket, transcriber, lock, marker="speech_final")
-        elif isinstance(event, SpeechStarted):
+    # The VAD runs in a thread: a Silero frame costs ~1 ms, a 10 s chunk a quarter second.
+    for offset, event in await asyncio.to_thread(detector.feed, audio):
+        if isinstance(event, SpeechStarted):
             await websocket.send_json({"type": "speech_started", "timestamp": event.timestamp})
-        else:
-            await websocket.send_json({"type": "utterance_end", "last_word_end": event.last_word_end})
+            continue
+        transcriber.add_audio(audio[taken:offset])
+        taken = offset
+        if isinstance(event, TurnEnd):
+            await _finalize(websocket, transcriber, lock, {"speech_final": True})
+            continue
+        message = {"type": "utterance_end", "last_word_end": event.last_word_end}
+        if flush_at_utterance_end:
+            await _finalize(websocket, transcriber, lock, {"speech_final": False}, then=message)
+        else:  # the turn end already flushed this utterance's words
+            await websocket.send_json(message)
     transcriber.add_audio(audio[taken:])
 
 
@@ -157,7 +172,8 @@ async def live_transcribe_websocket(websocket: WebSocket):
         await websocket.send_json({"type": "error", "message": str(exc)})
         await websocket.close(code=1003)
         return
-    detector = TurnDetector(turns, _frame_vad()) if turns is not None else None
+    # Loading Silero (first session of the process) must not block the event loop.
+    detector = TurnDetector(turns, await asyncio.to_thread(_frame_vad)) if turns is not None else None
     # Inside a turn, finals do not end it.
     turn_fields = {"speech_final": False} if detector is not None else {}
 
@@ -243,7 +259,9 @@ async def live_transcribe_websocket(websocket: WebSocket):
                         await _feed_turns(websocket, transcriber, detector, audio_float32, transcribe_lock)
 
                 elif msg_type == "finalize":
-                    await _finalize(websocket, transcriber, transcribe_lock)
+                    await _finalize(
+                        websocket, transcriber, transcribe_lock, {"from_finalize": True, **turn_fields},
+                    )
 
                 elif msg_type == "stop":
                     processing = False
