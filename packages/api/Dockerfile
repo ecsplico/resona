@@ -43,7 +43,8 @@ LABEL org.opencontainers.image.title="resona-api"
 LABEL org.opencontainers.image.description="Resona hub: org-scoped job API, SQLite, pull-worker broker and evaluations on :7000 (OpenAI-compatible /v1/audio routes); hosted MCP via resona-mcp http"
 LABEL org.opencontainers.image.source="https://github.com/ecsplico/resona"
 LABEL org.opencontainers.image.documentation="https://ecsplico.github.io/resona/"
-LABEL org.opencontainers.image.licenses="Apache-2.0"
+# Resona itself is Apache-2.0; the image also bundles piper-tts (GPL-3.0-or-later) for private speech.
+LABEL org.opencontainers.image.licenses="Apache-2.0 AND GPL-3.0-or-later"
 LABEL org.opencontainers.image.vendor="Resona contributors"
 LABEL org.opencontainers.image.version="${RESONA_RELEASE_ID}"
 
