@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "resona-engine-omr"
-version = "0.2.9"
+version = "0.2.10"
 description = "Form OMR for Resona: scanned hand-filled paper forms to per-field marks (OpenCV, CPU, offline). Not an audio engine: not registered in resona.engines."
 license = { text = "Apache-2.0" }
 authors = [
