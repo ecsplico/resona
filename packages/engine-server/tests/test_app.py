@@ -35,6 +35,13 @@ def test_health(client):
     assert "engine" in body
     assert isinstance(body["models"], list)
     assert body["live_finalize"] is True
+    # faster-whisper (in the workspace) carries Silero: turn events on /ws/live.
+    assert body["live_turn_events"] is True
+
+
+def test_health_without_silero_reports_no_turn_events(client):
+    with patch("resona_engine_server.app.frame_vad_available", return_value=False):
+        assert client.get("/health").json()["live_turn_events"] is False
 
 
 def test_transcribe_returns_text(client, mock_transcriber):

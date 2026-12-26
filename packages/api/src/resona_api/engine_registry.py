@@ -65,6 +65,7 @@ class EngineInfo:
     url: str | None = None          # local only
     provider: str | None = None     # cloud only
     live_finalize: bool = False     # local only: /ws/live answers {"type": "finalize"}
+    live_turn_events: bool = False  # local only: /ws/live takes endpointing/utterance_end_ms/vad_events
 
 
 def _engine_urls() -> list[str]:
@@ -88,6 +89,7 @@ def _probe_local(url: str) -> EngineInfo:
             models=list(body.get("models") or []),
             url=url,
             live_finalize=body.get("live_finalize") is True,
+            live_turn_events=body.get("live_turn_events") is True,
         )
     except Exception as exc:
         log.warning("engine-server at %s unreachable: %s", url, exc)

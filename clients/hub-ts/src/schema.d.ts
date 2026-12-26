@@ -765,7 +765,7 @@ export interface components {
             private: boolean;
             /**
              * Turn Events
-             * @description A stream on this engine opened with `endpointing`, `utterance_end_ms` or `vad_events` reports turns: the provider's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages
+             * @description A stream on this engine opened with `endpointing`, `utterance_end_ms` or `vad_events` reports turns: the engine's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages (cloud provider, or a local engine-server's Silero VAD)
              */
             turn_events: boolean;
         };

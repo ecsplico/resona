@@ -553,7 +553,9 @@ error after it ends the body early and is logged on the hub.
 Deepgram's live streaming protocol; the Deepgram SDKs work against it with the hub URL and
 `Authorization: Token <org credential>` (also `Bearer`, `X-API-Key`, `?token=`/`?api_key=`).
 `GET /v1/listen/engines` lists the engines the organization can stream; `turn_events: true` marks
-the ones that report turns (today the cloud engine `deepgram`; local engines `false`).
+the ones that report turns: the cloud engine `deepgram`, and local engine-servers whose `/health`
+reports `live_turn_events` (Silero VAD installed, e.g. `faster-whisper` of this release); other
+local engines and older engine-servers `false`.
 
 | Query param | Behaviour |
 |-------------|-----------|
@@ -563,15 +565,19 @@ the ones that report turns (today the cloud engine `deepgram`; local engines `fa
 | `encoding`, `sample_rate`, `channels` | `encoding=linear16` (or `pcm_s16le`/`s16le`): raw PCM frames. No `encoding`: the first binary frame is sniffed; container audio (WebM, Ogg, WAV, MP4/M4A, FLAC, MP3 with ID3) is decoded by `ffmpeg` on the hub into mono linear16 at `sample_rate` (default 16000); without `ffmpeg` the hub sends an `Error` frame and closes with `1011` |
 | `keyterm` (repeatable) | Vocabulary hints, merged with the postprocess profile's `initial_prompt`: local engines get them as the Whisper `initial_prompt`, cloud providers as `keyterms` |
 | `interim_results` | Interim `Results` (`is_final: false`) |
-| `endpointing`, `utterance_end_ms`, `vad_events`, `smart_format` | Turn detection: passed to the provider of an engine with `turn_events` (`endpointing` = `true`/`false` or milliseconds of silence, `utterance_end_ms` = milliseconds > 0); there an invalid value closes the socket with an `Error` frame and `1003`. Local engines and other providers ignore them, whatever their value |
+| `endpointing`, `utterance_end_ms`, `vad_events`, `smart_format` | Turn detection on an engine with `turn_events` (`endpointing` = `true`/`false` or milliseconds of silence, `utterance_end_ms` = milliseconds > 0): passed to the cloud provider, or (without `smart_format`) to the local engine-server's `/ws/live`; there an invalid value closes the socket with an `Error` frame and `1003`. Engines without `turn_events` ignore them, whatever their value |
 | `profile`, `private` | Resona: postprocess profile for final transcripts; `private=false` allows cloud providers (needs `cloud_enabled`) |
 | `punctuate`, `utterances`, `diarize`, `filler_words`, `mip_opt_out` | Accepted and ignored |
 
 Final `Results` carry `is_final: true` and `speech_final: true`, interim ones both `false`. On an
 engine with `turn_events` opened with `endpointing`, `utterance_end_ms` or `vad_events`,
-`speech_final` is the provider's (end of speech after `endpointing`; a final that ends the speech
-without words is sent with an empty transcript), and the provider's `SpeechStarted` (with
-`vad_events=true`) and `UtteranceEnd` (with `utterance_end_ms`) messages are forwarded unchanged:
+`speech_final` is the engine's (end of speech after `endpointing`; a final that ends the speech
+without words is sent with an empty transcript), and `SpeechStarted` (with `vad_events=true`) and
+`UtteranceEnd` (with `utterance_end_ms`) messages arrive. A cloud provider's are forwarded
+unchanged. A local engine-server detects turns with Silero VAD on 32 ms frames: `endpointing`
+defaults to 10 ms as at Deepgram, `timestamp` is where speech began and `last_word_end` where it
+ended (the VAD's end of speech, not a word timestamp), both in seconds since the stream started;
+`Finalize` still answers with `from_finalize: true` and leaves the turn state alone:
 
 ```json
 {"type": "SpeechStarted", "channel": [0], "timestamp": 0.24}

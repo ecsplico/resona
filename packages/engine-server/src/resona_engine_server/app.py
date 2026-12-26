@@ -25,6 +25,7 @@ from .auth import verify_api_key
 from resona_asr_core.registry import get_transcriber, recommended_engine
 from .idle import IdleUnloader, parse_unload_after
 from resona_asr_core.audio import load_audio, load_audio_path, SAMPLE_RATE
+from resona_asr_core.vad import frame_vad_available
 from .ws_transcribe import transcribe_websocket
 from .ws_live import live_transcribe_websocket
 
@@ -133,6 +134,8 @@ async def health():
         "loaded": unloader.loaded(),
         # /ws/live answers {"type": "finalize"}; a hub forwards Finalize only then.
         "live_finalize": True,
+        # /ws/live reports turns (endpointing, utterance_end_ms, vad_events) via Silero.
+        "live_turn_events": frame_vad_available(),
     }
 
 

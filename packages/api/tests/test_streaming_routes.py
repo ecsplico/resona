@@ -31,6 +31,16 @@ def test_ws_url():
     assert sr._ws_url("https://e:7001/", "en") == "wss://e:7001/ws/live?language=en"
 
 
+def test_ws_url_carries_turn_params_only_when_asked_for():
+    turns = {"endpointing": False, "utterance_end_ms": 1000, "vad_events": True, "smart_format": True}
+    assert sr._ws_url("http://e:7001", "de", turn_detection=turns) == (
+        "ws://e:7001/ws/live?language=de&endpointing=false&utterance_end_ms=1000&vad_events=true"
+    )
+    assert sr._ws_url("http://e:7001", "de", turn_detection={"smart_format": True}) == (
+        "ws://e:7001/ws/live?language=de"
+    )
+
+
 def test_deepgram_results_shape():
     msg = sr.deepgram_results("hallo welt", is_final=True)
     assert msg["type"] == "Results"
@@ -398,10 +408,11 @@ def _listen_client() -> TestClient:
     return TestClient(app)
 
 
-def _local(name="faster-whisper", available=True, live_finalize=False) -> reg.EngineInfo:
+def _local(name="faster-whisper", available=True, live_finalize=False,
+           live_turn_events=False) -> reg.EngineInfo:
     return reg.EngineInfo(name=name, kind="local", capabilities=["stt"], private=True,
                           available=available, models=["large-v3"], url="http://e:7001",
-                          live_finalize=live_finalize)
+                          live_finalize=live_finalize, live_turn_events=live_turn_events)
 
 
 def _cloud(provider: str, model: str) -> reg.EngineInfo:
@@ -962,6 +973,149 @@ def test_listen_engines_report_turn_events(fresh_org, client_headers, store_sett
     assert {e["name"]: e["turn_events"] for e in body["engines"]} == {
         "faster-whisper": False, "deepgram": True, "elevenlabs": False,
     }
+
+
+def test_listen_engines_report_local_turn_events(fresh_org, client_headers, listen_catalogue):
+    listen_catalogue([_local(live_turn_events=True), _local("whisper")])
+    body = _listen_client().get("/v1/listen/engines", headers=client_headers(fresh_org)).json()
+    assert {e["name"]: e["turn_events"] for e in body["engines"]} == {
+        "faster-whisper": True, "whisper": False,
+    }
+
+
+# ── Turn events on a local engine-server with live_turn_events ───────────────
+
+class _TurnEngineWS:
+    """engine-server ``/ws/live`` with turn events: the n-th audio frame answers the
+    n-th scripted batch of messages; ``finalize`` answers one ``from_finalize`` final."""
+
+    def __init__(self, script):
+        self.sent = []
+        self._script = list(script)
+        self._queue: asyncio.Queue = asyncio.Queue()
+
+    async def send(self, msg):
+        frame = json.loads(msg)
+        self.sent.append(frame)
+        if frame["type"] == "audio":
+            for line in self._script.pop(0):
+                await self._queue.put(json.dumps(line))
+        elif frame["type"] == "finalize":
+            await self._queue.put(json.dumps(
+                {"type": "final", "text": "drei", "delta": "drei", "from_finalize": True}
+            ))
+        elif frame["type"] == "stop":
+            await self._queue.put(json.dumps({"type": "stopped"}))
+            await self._queue.put(_SENTINEL)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self._queue.get()
+        if item is _SENTINEL:
+            raise StopAsyncIteration
+        return item
+
+
+@pytest.fixture
+def turn_listen(monkeypatch, client_headers, org_a):
+    """Factory: ``turn_listen(script)`` → (client, engine socket, engine URLs) over a local
+    engine reporting ``live_turn_events``."""
+    urls = []
+
+    def make(script):
+        engine_ws = _TurnEngineWS(script)
+
+        def connect(url, **kwargs):
+            urls.append(url)
+            return _FakeConnect(engine_ws)
+
+        monkeypatch.setattr(sr.websockets, "connect", connect)
+        monkeypatch.setattr(reg, "resolve", lambda *a, **k: _local(
+            live_finalize=True, live_turn_events=True,
+        ))
+        client = _listen_client()
+        client.headers.update(client_headers(org_a))
+        return client, engine_ws, urls
+    return make
+
+
+TURN_QUERY = "encoding=linear16&endpointing=700&utterance_end_ms=1200&vad_events=true&interim_results=true"
+
+
+def test_listen_local_turn_events_reach_the_client(turn_listen):
+    client, engine_ws, urls = turn_listen([
+        [{"type": "speech_started", "timestamp": 0.0},
+         {"type": "partial", "text": "zwei", "confirmed": "eins", "delta": "eins", "speech_final": False}],
+        [{"type": "final", "text": "eins zwei", "delta": "zwei", "speech_final": True}],
+        [{"type": "utterance_end", "last_word_end": 1.6},
+         {"type": "speech_started", "timestamp": 3.2}],
+        [{"type": "final", "text": "eins zwei", "delta": "", "speech_final": True}],
+    ])
+    with client.websocket_connect(f"/v1/listen?{TURN_QUERY}&smart_format=true") as ws:
+        ws.send_bytes(b"\x00\x01" * 160)
+        started = ws.receive_json()
+        in_turn = _next_results(ws)
+        interim = _next_results(ws)
+        ws.send_bytes(b"\x00\x01" * 160)
+        turn_end = _next_results(ws)
+        ws.send_bytes(b"\x00\x01" * 160)
+        utterance_end = ws.receive_json()
+        restarted = ws.receive_json()
+        ws.send_bytes(b"\x00\x01" * 160)
+        empty_turn_end = _next_results(ws)
+        ws.send_text(json.dumps({"type": "Finalize"}))
+        finalized = _next_results(ws)
+        ws.send_text(json.dumps({"type": "CloseStream"}))
+        rest = _until_metadata(ws)
+
+    url = urls[0]
+    assert "endpointing=700" in url and "utterance_end_ms=1200" in url and "vad_events=true" in url
+    assert "smart_format" not in url
+    assert started == {"type": "SpeechStarted", "channel": [0], "timestamp": 0.0}
+    assert (in_turn["is_final"], in_turn["speech_final"]) == (True, False)
+    assert in_turn["channel"]["alternatives"][0]["transcript"] == "eins"
+    assert (interim["is_final"], interim["speech_final"]) == (False, False)
+    assert (turn_end["is_final"], turn_end["speech_final"]) == (True, True)
+    assert turn_end["channel"]["alternatives"][0]["transcript"] == "zwei"
+    assert utterance_end == {"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.6}
+    assert restarted == {"type": "SpeechStarted", "channel": [0], "timestamp": 3.2}
+    assert empty_turn_end["speech_final"] is True
+    assert empty_turn_end["channel"]["alternatives"][0]["transcript"] == ""
+    # Finalize still flushes with from_finalize and the stream stays open until CloseStream.
+    assert finalized["from_finalize"] is True
+    assert finalized["channel"]["alternatives"][0]["transcript"] == "drei"
+    assert [m["type"] for m in rest] == ["Metadata"]
+    assert [m["type"] for m in engine_ws.sent] == ["audio"] * 4 + ["finalize", "stop"]
+
+
+def test_listen_local_turn_engine_without_turn_params_streams_as_before(turn_listen):
+    client, _, urls = turn_listen([
+        [{"type": "final", "text": "hallo", "delta": "hallo"}],
+    ])
+    with client.websocket_connect("/v1/listen?encoding=linear16&smart_format=true") as ws:
+        ws.send_bytes(b"\x00\x01" * 160)
+        final = _next_results(ws)
+        ws.send_text(json.dumps({"type": "CloseStream"}))
+        _until_metadata(ws)
+    assert "endpointing" not in urls[0] and "vad_events" not in urls[0]
+    assert "smart_format" not in urls[0]
+    assert final["speech_final"] is True
+
+
+@pytest.mark.parametrize("param", ["endpointing=soon", "utterance_end_ms=0"])
+def test_listen_local_turn_engine_rejects_invalid_turn_values(turn_listen, param):
+    from starlette.websockets import WebSocketDisconnect
+
+    client, _, urls = turn_listen([])
+    with client.websocket_connect(f"/v1/listen?encoding=linear16&{param}") as ws:
+        error = ws.receive_json()
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            ws.receive_json()
+    assert error["type"] == "Error" and param.split("=")[0] in error["description"]
+    assert excinfo.value.code == 1003
+    assert urls == []  # the engine was never opened
 
 
 # ── Finalize keeps the stream open; KeepAlive keeps a cloud stream alive ─────

@@ -62,6 +62,17 @@ def test_local_engine_reports_live_finalize(monkeypatch):
     respx.get("http://a:7001/health").mock(return_value=httpx.Response(200, json=body))
     local = [e for e in reg.build_catalogue() if e.kind == "local"]
     assert local[0].live_finalize is True
+    assert local[0].live_turn_events is False  # an engine-server predating turn events
+
+
+@respx.mock
+def test_local_engine_reports_live_turn_events(monkeypatch):
+    monkeypatch.setenv("RESONA_ENGINE_URLS", "http://a:7001")
+    body = {"status": "ok", "engine": "faster-whisper", "models": ["large-v3"],
+            "live_finalize": True, "live_turn_events": True}
+    respx.get("http://a:7001/health").mock(return_value=httpx.Response(200, json=body))
+    local = [e for e in reg.build_catalogue() if e.kind == "local"]
+    assert local[0].live_turn_events is True
 
 
 def _cat():

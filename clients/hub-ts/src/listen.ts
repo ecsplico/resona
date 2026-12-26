@@ -7,7 +7,9 @@
  * number of `FINALIZE` flushes, then `CLOSE_STREAM`. Down: `Results` (final, and interim with
  * `interim_results`; the final of a `FINALIZE` has `from_finalize: true`), `Error`, and one
  * closing `Metadata`; on an engine with `turn_events` (`/v1/listen/engines`) also `SpeechStarted`
- * (with `vad_events`) and `UtteranceEnd` (with `utterance_end_ms`).
+ * (with `vad_events`) and `UtteranceEnd` (with `utterance_end_ms`). A cloud engine reports its
+ * provider's turns; a local engine-server detects them with Silero VAD (`endpointing` default
+ * 10 ms, times are the VAD's start and end of speech).
  */
 
 /** Query parameters of `/v1/listen`. */
@@ -30,8 +32,9 @@ export interface ListenParams {
   channels?: number;
   interim_results?: boolean;
   /**
-   * Turn detection, passed to engines with `turn_events` (ignored by the others): `false`, `true`
-   * or the milliseconds of silence after which a final carries `speech_final: true`.
+   * Turn detection, passed to engines with `turn_events` (cloud provider or local engine-server;
+   * ignored by the others): `false`, `true` or the milliseconds of silence after which a final
+   * carries `speech_final: true`.
    */
   endpointing?: number | boolean;
   /** Milliseconds without words after which `UtteranceEnd` arrives (needs `interim_results`). */
@@ -81,7 +84,7 @@ export interface ListenError {
   description: string;
 }
 
-/** Speech began (`vad_events`); forwarded unchanged from the engine. */
+/** Speech began (`vad_events`): the cloud provider's, or a local engine's Silero VAD. */
 export interface ListenSpeechStarted {
   type: "SpeechStarted";
   channel: number[];
@@ -89,11 +92,11 @@ export interface ListenSpeechStarted {
   timestamp: number;
 }
 
-/** The utterance ended: no words for `utterance_end_ms`; forwarded unchanged from the engine. */
+/** The utterance ended: no words (local engines: no speech) for `utterance_end_ms`. */
 export interface ListenUtteranceEnd {
   type: "UtteranceEnd";
   channel: number[];
-  /** End of the last word, in seconds since the stream started. */
+  /** End of the last word (local engines: of the last speech), in seconds since the stream started. */
   last_word_end: number;
 }
 
