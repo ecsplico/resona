@@ -31,11 +31,12 @@ Returns liveness status plus the active engine name and loaded model.
   "engine": "faster-whisper",
   "models": ["large-v3"],
   "loaded": true,
-  "live_finalize": true
+  "live_finalize": true,
+  "live_turn_events": true
 }
 ```
 
-The model name is read from `DEFAULT_FASTWHISPER_MODEL` / `DEFAULT_WHISPER_MODEL` / `DEFAULT_VOXTRAL_MODEL` depending on the active engine. `loaded` is `false` before the first load and after an idle unload (`RESONA_ENGINE_UNLOAD_AFTER`, see [environment](../configuration/environment.md)); the next request loads the model again. `live_finalize` tells the hub that `/ws/live` answers `{"type": "finalize"}`; a hub answers a client `Finalize` itself for an engine-server that does not report it.
+The model name is read from `DEFAULT_FASTWHISPER_MODEL` / `DEFAULT_WHISPER_MODEL` / `DEFAULT_VOXTRAL_MODEL` depending on the active engine. `loaded` is `false` before the first load and after an idle unload (`RESONA_ENGINE_UNLOAD_AFTER`, see [environment](../configuration/environment.md)); the next request loads the model again. `live_finalize` tells the hub that `/ws/live` answers `{"type": "finalize"}`; a hub answers a client `Finalize` itself for an engine-server that does not report it. `live_turn_events` tells the hub that `/ws/live` takes the turn params below; it is `true` where Silero VAD is installed (`faster-whisper` and `onnxruntime`, so the `faster-whisper` engine-server and those built with it), `false` otherwise, and a hub then reports the engine with `turn_events: false` and does not forward the params.
 
 ---
 
@@ -141,8 +142,10 @@ VAD-based live transcription with partial/confirmed output. Uses `LiveTranscribe
 
 | `type` | Additional fields | Description |
 |--------|------------------|-------------|
-| `"partial"` | `text`, `confirmed` | Current unstable hypothesis + stable confirmed portion |
-| `"final"` | `text`, `delta`, `from_finalize` (finalize only) | Confirmed stable text for a completed utterance; the answer to `"finalize"` has `from_finalize: true` and is sent even when `delta` is empty |
+| `"partial"` | `text`, `confirmed`, `speech_final` (turn mode) | Current unstable hypothesis + stable confirmed portion |
+| `"final"` | `text`, `delta`, `from_finalize` (finalize only), `speech_final` (turn mode) | Confirmed stable text for a completed utterance; the answer to `"finalize"` has `from_finalize: true` and is sent even when `delta` is empty |
+| `"speech_started"` | `timestamp` | Turn mode with `vad_events=true`: speech began, no turn was open |
+| `"utterance_end"` | `last_word_end` | Turn mode with `utterance_end_ms`: no speech for that long; `last_word_end` is where speech ended |
 | `"stopped"` | — | Session stopped; final confirmed text already sent |
 | `"error"` | `message` | Error during processing |
 | `"keepalive"` | — | Sent every 30 s of client silence |
@@ -155,6 +158,26 @@ The `confirmed` field in `"partial"` messages grows monotonically — once text 
 
 // Utterance boundary detected — full confirmed text emitted
 {"type": "final", "text": "das ist ein Test."}
+```
+
+#### Turn detection
+
+Query params `endpointing` (`true`, `false` or milliseconds of silence ≥ 0; default and `true`: 300 ms; Deepgram's 10 ms would end a turn at every 32 ms dip between words and split sentences), `utterance_end_ms` (milliseconds > 0) and `vad_events` (`true`/`false`) switch on turn mode; any one of them is enough. Silero VAD reads every 32 ms frame of the audio (speech from probability 0.5, continuing down to 0.35). Times are seconds since the session started.
+
+- `speech_started` when speech begins and no turn is open (`vad_events=true`).
+- Once the silence after the last speech reaches `endpointing`, the audio up to that point is flushed into one `final` with `speech_final: true`, sent also when `delta` is empty, and a new segment starts. With `endpointing=false` the turn still closes once the silence reaches `utterance_end_ms` (else 300 ms): its audio is flushed the same way, into a `final` with `speech_final: false`.
+- `utterance_end` once that silence reaches `utterance_end_ms`. When `endpointing` is longer than `utterance_end_ms`, the audio up to it is flushed first into a `final` with `speech_final: false`.
+- Every other `partial` and `final` carries `speech_final: false`. `stop` ends an open turn with a `final` with `speech_final: true`, also when `delta` is empty; with no turn open it sends a `final` only for new words.
+- While no turn is open, the engine keeps only the last second of audio (the start of the next turn) and decodes nothing.
+- `finalize` works as without turn params and leaves the turn state alone.
+
+An invalid value, or turn params on an engine-server without Silero (`live_turn_events: false`), answers `error` and closes with `1003`; when Silero fails to load, the engine-server answers `error` and closes with `1011`. Without turn params the messages are exactly those above.
+
+```json
+{"type": "speech_started", "timestamp": 0.0}
+{"type": "partial", "text": "vier", "confirmed": "eins zwei drei", "delta": "eins zwei drei", "speech_final": false}
+{"type": "final", "text": "eins zwei drei vier", "delta": "vier", "speech_final": true}
+{"type": "utterance_end", "last_word_end": 3.712}
 ```
 
 ## CORS

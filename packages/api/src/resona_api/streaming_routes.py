@@ -14,10 +14,10 @@ official Deepgram SDK works against Resona unchanged for the core path:
     MP3) as binary WebSocket frames; container audio is decoded through an
     ``ffmpeg`` subprocess per socket.
   * Receive ``Results`` (interim + final) and a closing ``Metadata`` message
-    that names the engine used. Local engines mark every final
-    ``speech_final: true``; on a cloud engine that reports turns
-    (``turn_events`` in ``GET /v1/listen/engines``) ``speech_final`` is the
-    provider's, and its ``SpeechStarted`` / ``UtteranceEnd`` messages are
+    that names the engine used. Finals carry ``speech_final: true``; on an engine
+    that reports turns (``turn_events`` in ``GET /v1/listen/engines``: a cloud
+    provider, or a local engine-server with Silero VAD) opened with a turn param
+    ``speech_final`` is the engine's, and its ``SpeechStarted`` / ``UtteranceEnd`` messages are
     forwarded unchanged.
   * Control frames: ``Finalize`` flushes the audio sent so far into a final
     ``Results`` with ``from_finalize: true`` and keeps the stream open;
@@ -32,9 +32,11 @@ ignored (``model=nova-3`` from a Deepgram SDK means "the default").
 postprocess profile's ``initial_prompt`` as their ``initial_prompt``; cloud
 bridges pass them to the provider as ``keyterms``. The turn-detection params
 ``endpointing``, ``utterance_end_ms``, ``vad_events`` and ``smart_format``
-(:func:`turn_detection_options`) go to the provider of an engine with turn events
-(Deepgram), checked once that engine is admitted (an invalid value: ``Error`` +
-1003); local engines and other providers ignore them, whatever their value. Other
+(:func:`turn_detection_options`) are checked once an engine with turn events is
+admitted (an invalid value: ``Error`` + 1003) and go to its provider (Deepgram) or,
+without ``smart_format``, to its engine-server ``/ws/live`` (a local engine whose
+``/health`` reports ``live_turn_events``: Silero VAD turns); other engines ignore
+them, whatever their value. Other
 Deepgram params (``mip_opt_out``,
 ``punctuate``, ``utterances``, ``diarize``, ``filler_words``) are accepted and
 ignored.
@@ -120,8 +122,11 @@ def _streamable(info) -> bool:
 
 
 def _turn_events(info) -> bool:
-    """Whether a stream on this engine reports turns (provider ``speech_final``,
-    ``SpeechStarted``, ``UtteranceEnd``). Local engines do not."""
+    """Whether a stream on this engine reports turns (``speech_final``, ``SpeechStarted``,
+    ``UtteranceEnd``): a cloud provider with turn events, or a local engine-server whose
+    ``/health`` reports ``live_turn_events``."""
+    if info.kind == "local":
+        return info.live_turn_events
     return info.kind == "cloud" and supports_turn_events(info.provider or "")
 
 
@@ -213,7 +218,8 @@ def asks_for_turns(options: dict | None) -> bool:
 
 
 def turn_detection_options(qp: QueryParams) -> dict | None:
-    """Deepgram turn-detection params of the query, typed, for a cloud stream's ``options``.
+    """Deepgram turn-detection params of the query, typed: a cloud stream's ``options``,
+    or (without ``smart_format``) a local engine-server's ``/ws/live`` query.
 
     ``endpointing`` (``false``/``true`` or milliseconds of silence that end speech),
     ``utterance_end_ms`` (milliseconds, > 0), ``vad_events`` and ``smart_format``;
@@ -293,10 +299,13 @@ async def _send_error(websocket: WebSocket, description: str) -> None:
         log.debug("client socket already closed: %s", exc)
 
 
-def _ws_url(http_url: str, language: str | None, initial_prompt: str | None = None) -> str:
+def _ws_url(http_url: str, language: str | None, initial_prompt: str | None = None,
+            turn_detection: dict | None = None) -> str:
     """Convert an engine-server http(s) base URL to its /ws/live WebSocket URL.
 
-    ``language`` None asks the engine to detect it (``language=auto``).
+    ``language`` None asks the engine to detect it (``language=auto``). The turn params
+    of ``turn_detection`` (:data:`TURN_PARAMS`, not ``smart_format``) go along when it
+    asks for turns.
     """
     base = http_url.rstrip("/")
     if base.startswith("https://"):
@@ -306,6 +315,11 @@ def _ws_url(http_url: str, language: str | None, initial_prompt: str | None = No
     params = {"language": language or "auto"}
     if initial_prompt:
         params["initial_prompt"] = initial_prompt
+    if asks_for_turns(turn_detection):
+        for name in TURN_PARAMS:
+            value = turn_detection.get(name)
+            if value is not None:
+                params[name] = str(value).lower() if isinstance(value, bool) else str(value)
     return f"{base}/ws/live?{urlencode(params)}"
 
 
@@ -617,18 +631,22 @@ async def listen(websocket: WebSocket):
         decode=not encoding,
     )
 
+    # Only a stream that uses the turn params checks them; other engines ignore them.
+    try:
+        turn_detection = (
+            turn_detection_options(qp) if _streamable(info) and _turn_events(info) else None
+        )
+    except ValueError as exc:
+        await websocket.send_json({"type": "Error", "description": str(exc)})
+        await _close(websocket, code=1003)
+        return
+
     if _streamable(info) and info.kind == "local":
         await _run_local_bridge(
-            websocket, info, language=language, initial_prompt=keyterm_prompt(terms), **common,
+            websocket, info, language=language, initial_prompt=keyterm_prompt(terms),
+            turn_detection=turn_detection, **common,
         )
     elif _streamable(info):
-        # Only a stream that uses the turn params checks them; other engines ignore them.
-        try:
-            turn_detection = turn_detection_options(qp) if _turn_events(info) else None
-        except ValueError as exc:
-            await websocket.send_json({"type": "Error", "description": str(exc)})
-            await _close(websocket, code=1003)
-            return
         await _run_cloud_bridge(
             websocket, info, language=language, loop=loop, keyterms=terms,
             turn_detection=turn_detection, **common,
@@ -644,13 +662,14 @@ async def listen(websocket: WebSocket):
 
 async def _run_local_bridge(websocket, info, *, language, sample_rate, channels,
                             interim_results, pipeline, request_id, models,
-                            decode=False, initial_prompt=None):
-    """Proxy the client to a local engine-server ``/ws/live``."""
+                            decode=False, initial_prompt=None, turn_detection=None):
+    """Proxy the client to a local engine-server ``/ws/live``; the turn params of
+    ``turn_detection`` (:func:`turn_detection_options`) go along in its URL."""
     loop = asyncio.get_event_loop()
     audio = ClientAudio(websocket, sniff=decode, sample_rate=sample_rate)
     code = 1000
     try:
-        url = _ws_url(info.url, language, initial_prompt)
+        url = _ws_url(info.url, language, initial_prompt, turn_detection)
         async with websockets.connect(url, max_size=None) as engine_ws:
             await _bridge(
                 websocket, engine_ws, loop,
@@ -658,6 +677,7 @@ async def _run_local_bridge(websocket, info, *, language, sample_rate, channels,
                 interim_results=interim_results, pipeline=pipeline,
                 request_id=request_id, models=models, engine=info.name,
                 live_finalize=info.live_finalize,
+                turn_detection=asks_for_turns(turn_detection),
             )
     except StreamAborted as exc:
         await _send_error(websocket, exc.message)
@@ -741,13 +761,17 @@ async def _bridge(
     models: list[str],
     engine: str | None = None,
     live_finalize: bool = False,
+    turn_detection: bool = False,
 ) -> None:
     """Pump audio client->engine and translated transcripts engine->client.
 
     ``live_finalize`` (the engine's ``/health``) says whether the engine answers
     ``finalize``; without it the hub answers a client ``Finalize`` itself with an
     empty final ``Results`` (``from_finalize``) and the audio stays in the engine's
-    current segment. Raises :class:`StreamAborted` when the client audio cannot be
+    current segment. ``turn_detection``: the engine was opened with turn params, so
+    finals carry its ``speech_final`` (a turn's end goes out also without words) and
+    its ``speech_started`` / ``utterance_end`` become Deepgram ``SpeechStarted`` /
+    ``UtteranceEnd``. Raises :class:`StreamAborted` when the client audio cannot be
     decoded.
     """
 
@@ -785,21 +809,35 @@ async def _bridge(
 
             if mtype == "final" and msg.get("from_finalize"):
                 await client_ws.send_json(
-                    await _finalized_results(msg.get("delta") or "", pipeline, loop, channels)
+                    await _finalized_results(
+                        msg.get("delta") or "", pipeline, loop, channels,
+                        # A flush inside a turn does not end it.
+                        speech_final=False if turn_detection else None,
+                    )
                 )
             elif mtype in ("partial", "final"):
                 delta = (msg.get("delta") or "").strip()
-                if delta:
-                    transcript = await _postprocess(delta, pipeline, loop)
-                    await client_ws.send_json(
-                        deepgram_results(transcript, is_final=True, channels=channels)
-                    )
+                speech_final = bool(msg.get("speech_final")) if turn_detection else None
+                if delta or speech_final:
+                    transcript = await _postprocess(delta, pipeline, loop) if delta else ""
+                    await client_ws.send_json(deepgram_results(
+                        transcript, is_final=True, channels=channels, speech_final=speech_final,
+                    ))
                 if mtype == "partial" and interim_results:
                     partial = (msg.get("text") or "").strip()
                     if partial:
                         await client_ws.send_json(
                             deepgram_results(partial, is_final=False, channels=channels)
                         )
+            elif mtype == "speech_started" and turn_detection:
+                await client_ws.send_json({
+                    "type": "SpeechStarted", "channel": [0], "timestamp": msg.get("timestamp", 0.0),
+                })
+            elif mtype == "utterance_end" and turn_detection:
+                await client_ws.send_json({
+                    "type": "UtteranceEnd", "channel": [0, channels],
+                    "last_word_end": msg.get("last_word_end", 0.0),
+                })
             elif mtype == "stopped":
                 await client_ws.send_json(
                     deepgram_metadata(request_id, models=models, channels=channels, engine=engine)
@@ -931,13 +969,16 @@ def _control_type(text: str) -> str:
     return (payload.get("type") or "").lower()
 
 
-async def _finalized_results(text: str, pipeline, loop, channels: int) -> dict:
+async def _finalized_results(text: str, pipeline, loop, channels: int,
+                             speech_final: bool | None = None) -> dict:
     """The final ``Results`` of a client ``Finalize``: sent even when the flush found no
     speech, so the client knows the flush is done."""
     text = text.strip()
     if text:
         text = await _postprocess(text, pipeline, loop)
-    return deepgram_results(text, is_final=True, channels=channels, from_finalize=True)
+    return deepgram_results(
+        text, is_final=True, channels=channels, speech_final=speech_final, from_finalize=True,
+    )
 
 
 async def _cloud_control(text: str, session) -> bool:

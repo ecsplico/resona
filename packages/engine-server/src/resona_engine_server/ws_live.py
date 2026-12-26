@@ -15,6 +15,9 @@ Protocol:
     {"type": "stopped"}
     {"type": "error", "message": "..."}
     {"type": "keepalive"}
+    Turn detection only (see below):
+    {"type": "speech_started", "timestamp": 0.24}
+    {"type": "utterance_end", "last_word_end": 2.08}
 
   ``delta`` carries only the words confirmed in this step (never the cumulative
   transcript) so proxies can forward incremental finals without re-deriving them.
@@ -26,6 +29,19 @@ Protocol:
 Query params: ?language=de selects the transcription language (``auto``: the engine
 detects it); ?initial_prompt=... passes a vocabulary hint (e.g. key terms) to the
 engine's ``initial_prompt``.
+
+Turn detection (Deepgram's turn params, any of them switches it on):
+?endpointing=<ms>|true|false (default and ``true``: 10 ms, ``false``: no turn ends),
+?utterance_end_ms=<ms > 0>, ?vad_events=true. Silero reads every 32 ms frame of the
+audio (:class:`resona_asr_core.turns.TurnDetector`): ``speech_started`` when speech
+begins and no turn is open (``vad_events``); once silence after the last speech
+reaches ``endpointing`` the audio so far is flushed into one ``final`` with
+``speech_final: true`` (sent also with an empty ``delta``) and a new segment starts;
+``utterance_end`` once that silence reaches ``utterance_end_ms``. Times are stream
+seconds. Every other ``partial``/``final`` then carries ``speech_final: false``, the
+``stop`` final ``speech_final: true`` when it has words. An invalid value, or turn
+params on an engine-server without Silero (``faster-whisper`` + ``onnxruntime``),
+answers ``error`` and closes with 1003.
 """
 import asyncio
 import base64
@@ -33,10 +49,53 @@ import json
 import logging
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
+from starlette.datastructures import QueryParams
 
 from resona_asr_core.live_transcriber import LiveTranscriber, SAMPLE_RATE
+from resona_asr_core.turns import (
+    DEFAULT_ENDPOINTING_MS, SpeechStarted, TurnDetector, TurnEnd, TurnOptions,
+)
+from resona_asr_core.vad import SileroStream, frame_vad_available
 
 logger = logging.getLogger(__name__)
+
+TURN_PARAMS = ("endpointing", "utterance_end_ms", "vad_events")
+# Audio kept while no turn is open, so the start of the next turn is not cut off.
+PRE_ROLL_SECONDS = 1.0
+
+
+def _frame_vad():
+    """The frame VAD of one session (tests swap in a deterministic one)."""
+    return SileroStream()
+
+
+def _milliseconds(name: str, value: str, *, minimum: int) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = minimum - 1
+    if number < minimum:
+        raise ValueError(f"invalid {name} '{value}': expected whole milliseconds >= {minimum}")
+    return number
+
+
+def turn_options(qp: QueryParams) -> TurnOptions | None:
+    """The turn detection a session asked for; None without a turn param. Raises
+    ``ValueError`` naming the param for an invalid value."""
+    if not any(qp.get(name) is not None for name in TURN_PARAMS):
+        return None
+    endpointing: int | None = DEFAULT_ENDPOINTING_MS
+    raw = qp.get("endpointing")
+    if raw is not None:
+        flag = raw.strip().lower()
+        if flag == "false":
+            endpointing = None
+        elif flag != "true":
+            endpointing = _milliseconds("endpointing", raw, minimum=0)
+    raw = qp.get("utterance_end_ms")
+    utterance_end = None if raw is None else _milliseconds("utterance_end_ms", raw, minimum=1)
+    vad_events = (qp.get("vad_events") or "").strip().lower() in ("1", "true", "yes", "on")
+    return TurnOptions(endpointing_ms=endpointing, utterance_end_ms=utterance_end, vad_events=vad_events)
 
 
 def _resample_to_16k(audio: np.ndarray, src_rate: int) -> np.ndarray:
@@ -50,16 +109,55 @@ def _resample_to_16k(audio: np.ndarray, src_rate: int) -> np.ndarray:
     return np.interp(src_idx, np.arange(len(audio)), audio).astype(np.float32)
 
 
-async def _finalize(websocket: WebSocket, transcriber: LiveTranscriber, lock: asyncio.Lock) -> None:
-    """Flush the buffered audio into one ``from_finalize`` final; the session stays open."""
+async def _finalize(websocket: WebSocket, transcriber: LiveTranscriber, lock: asyncio.Lock,
+                    fields: dict, then: dict | None = None) -> None:
+    """Flush the buffered audio into one final carrying ``fields`` (``from_finalize`` for a
+    client finalize, ``speech_final`` for turns), then send ``then`` if given, before any
+    later partial; the session stays open."""
     async with lock:  # after any transcription step in flight, before the next one
         result = await transcriber.finalize()
         await websocket.send_json({
             "type": "final",
             "text": transcriber.get_full_transcript(),
             "delta": result.confirmed_delta if result else "",
-            "from_finalize": True,
+            **fields,
         })
+        if then is not None:
+            await websocket.send_json(then)
+
+
+async def _feed_turns(websocket: WebSocket, transcriber: LiveTranscriber, detector: TurnDetector,
+                      audio: np.ndarray, lock: asyncio.Lock) -> None:
+    """Add ``audio`` to the transcriber, sending the turn events it completes in order.
+    The end of a turn flushes exactly the audio up to it: later audio starts the next.
+    When ``endpointing`` is longer than ``utterance_end_ms``, an utterance end flushes the
+    same way, so its words reach the client before it. While no turn is open the buffer
+    keeps only :data:`PRE_ROLL_SECONDS` (and the process loop decodes nothing)."""
+    options = detector.options
+    flush_at_utterance_end = (
+        options.utterance_end_ms is not None and options.endpointing_ms is not None
+        and options.endpointing_ms > options.utterance_end_ms
+    )
+    taken = 0
+    # The VAD runs in a thread: a Silero frame costs ~1 ms, a 10 s chunk a quarter second.
+    for offset, event in await asyncio.to_thread(detector.feed, audio):
+        if isinstance(event, SpeechStarted):
+            await websocket.send_json({"type": "speech_started", "timestamp": event.timestamp})
+            continue
+        transcriber.add_audio(audio[taken:offset])
+        taken = offset
+        if isinstance(event, TurnEnd):
+            await _finalize(websocket, transcriber, lock, {"speech_final": event.speech_final})
+            continue
+        message = {"type": "utterance_end", "last_word_end": event.last_word_end}
+        if flush_at_utterance_end:
+            await _finalize(websocket, transcriber, lock, {"speech_final": False}, then=message)
+        else:  # the turn end already flushed this utterance's words
+            await websocket.send_json(message)
+    transcriber.add_audio(audio[taken:])
+    if not detector.turn_open:
+        async with lock:  # not under a decode of the buffer
+            transcriber.keep_recent(PRE_ROLL_SECONDS)
 
 
 async def live_transcribe_websocket(websocket: WebSocket):
@@ -72,6 +170,27 @@ async def live_transcribe_websocket(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Failed to accept live WebSocket: {e}", exc_info=True)
         raise
+
+    try:
+        turns = turn_options(websocket.query_params)
+        if turns is not None and not frame_vad_available():
+            raise ValueError("turn detection needs Silero VAD (faster-whisper and onnxruntime)")
+    except ValueError as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.close(code=1003)
+        return
+    detector = None
+    if turns is not None:
+        try:
+            # Loading Silero (first session of the process) must not block the event loop.
+            detector = TurnDetector(turns, await asyncio.to_thread(_frame_vad))
+        except Exception as exc:
+            logger.error(f"Silero VAD failed to load: {exc}", exc_info=True)
+            await websocket.send_json({"type": "error", "message": f"turn detection unavailable: {exc}"})
+            await websocket.close(code=1011)
+            return
+    # Inside a turn, finals do not end it.
+    turn_fields = {"speech_final": False} if detector is not None else {}
 
     language = websocket.query_params.get("language") or "de"
     initial_prompt = (websocket.query_params.get("initial_prompt") or "").strip() or None
@@ -95,6 +214,8 @@ async def live_transcribe_websocket(websocket: WebSocket):
 
             if not transcriber.has_enough_audio():
                 continue
+            if detector is not None and not detector.turn_open:
+                continue  # only the pre-roll is buffered: nobody speaks
             try:
                 async with transcribe_lock:
                     result = await transcriber.process()
@@ -107,12 +228,14 @@ async def live_transcribe_websocket(websocket: WebSocket):
                             "text": result.partial,
                             "confirmed": result.confirmed,
                             "delta": result.confirmed_delta,
+                            **turn_fields,
                         })
                     elif result.confirmed:
                         await websocket.send_json({
                             "type": "final",
                             "text": result.confirmed,
                             "delta": result.confirmed_delta,
+                            **turn_fields,
                         })
             except WebSocketDisconnect:
                 break
@@ -147,10 +270,15 @@ async def live_transcribe_websocket(websocket: WebSocket):
                     if sample_rate != SAMPLE_RATE:
                         audio_float32 = _resample_to_16k(audio_float32, sample_rate)
 
-                    transcriber.add_audio(audio_float32)
+                    if detector is None:
+                        transcriber.add_audio(audio_float32)
+                    else:
+                        await _feed_turns(websocket, transcriber, detector, audio_float32, transcribe_lock)
 
                 elif msg_type == "finalize":
-                    await _finalize(websocket, transcriber, transcribe_lock)
+                    await _finalize(
+                        websocket, transcriber, transcribe_lock, {"from_finalize": True, **turn_fields},
+                    )
 
                 elif msg_type == "stop":
                     processing = False
@@ -161,11 +289,21 @@ async def live_transcribe_websocket(websocket: WebSocket):
                         pass
 
                     result = await transcriber.flush()
-                    if result and result.confirmed:
+                    delta = result.confirmed_delta if result else ""
+                    if detector is not None:
+                        # The end of the stream ends an open turn, also without new words.
+                        if delta or detector.turn_open:
+                            await websocket.send_json({
+                                "type": "final",
+                                "text": transcriber.get_full_transcript(),
+                                "delta": delta,
+                                "speech_final": True,
+                            })
+                    elif result and result.confirmed:
                         await websocket.send_json({
                             "type": "final",
                             "text": result.confirmed,
-                            "delta": result.confirmed_delta,
+                            "delta": delta,
                         })
 
                     await websocket.send_json({"type": "stopped"})
