@@ -5,6 +5,10 @@ adds the realtime path. :func:`open_stream` returns a provider session that:
 
 * ``await session.send_audio(pcm_bytes)`` — push 16-bit little-endian PCM,
 * ``await session.finish()`` — signal end-of-audio (flush/commit upstream),
+* ``await session.finalize()`` — flush the audio sent so far into a final
+  transcript marked ``from_finalize``; the stream stays open,
+* ``await session.keep_alive()`` — keep the stream open through a pause
+  without audio (the provider's idle timeout),
 * ``async for t in session`` — yield :class:`StreamTranscript` updates and, for
   providers in :data:`TURN_EVENT_PROVIDERS`, :class:`StreamEvent` turn events,
 * ``await session.close()`` — tear down the connection.
@@ -36,11 +40,13 @@ class StreamTranscript:
     within an utterance, not a delta); ``is_final`` marks a committed/finalized
     segment vs an in-progress (interim) hypothesis. ``speech_final`` is the
     provider's end-of-speech flag (Deepgram endpointing); None when the provider
-    does not report one.
+    does not report one. ``from_finalize`` marks the final a ``finalize()`` call
+    produced.
     """
     text: str
     is_final: bool
     speech_final: bool | None = None
+    from_finalize: bool = False
 
 
 @dataclass

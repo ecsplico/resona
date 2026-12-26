@@ -24,6 +24,7 @@ def test_build_catalogue_probes_local_and_lists_cloud(monkeypatch):
     assert by_name["faster-whisper"].private is True
     assert by_name["faster-whisper"].available is True
     assert by_name["faster-whisper"].capabilities == ["stt"]
+    assert by_name["faster-whisper"].live_finalize is False  # /health predating finalize
 
     assert by_name["openai"].kind == "cloud"
     assert by_name["openai"].private is False
@@ -52,6 +53,15 @@ def test_duplicate_local_engine_name_is_deduped(monkeypatch):
     catalogue = reg.build_catalogue()
     local = [e for e in catalogue if e.kind == "local"]
     assert len(local) == 1
+
+
+@respx.mock
+def test_local_engine_reports_live_finalize(monkeypatch):
+    monkeypatch.setenv("RESONA_ENGINE_URLS", "http://a:7001")
+    body = {"status": "ok", "engine": "whisper", "models": ["large-v3"], "live_finalize": True}
+    respx.get("http://a:7001/health").mock(return_value=httpx.Response(200, json=body))
+    local = [e for e in reg.build_catalogue() if e.kind == "local"]
+    assert local[0].live_finalize is True
 
 
 def _cat():

@@ -64,6 +64,7 @@ class EngineInfo:
     models: list[str] = field(default_factory=list)
     url: str | None = None          # local only
     provider: str | None = None     # cloud only
+    live_finalize: bool = False     # local only: /ws/live answers {"type": "finalize"}
 
 
 def _engine_urls() -> list[str]:
@@ -86,6 +87,7 @@ def _probe_local(url: str) -> EngineInfo:
             available=True,
             models=list(body.get("models") or []),
             url=url,
+            live_finalize=body.get("live_finalize") is True,
         )
     except Exception as exc:
         log.warning("engine-server at %s unreachable: %s", url, exc)

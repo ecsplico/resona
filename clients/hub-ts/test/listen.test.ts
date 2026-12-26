@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   audioFrame,
   CLOSE_STREAM,
+  FINALIZE,
   type ListenMessage,
   type ListenSocket,
   listenUrl,
@@ -77,6 +78,12 @@ describe("parseListenMessage", () => {
     if (parsedEnd?.type === "UtteranceEnd") expect(parsedEnd.last_word_end).toBe(2.08);
     expect(parseListenMessage("not json")).toBeNull();
   });
+
+  it("keeps from_finalize on the final of a Finalize", () => {
+    expect(JSON.parse(FINALIZE)).toEqual({ type: "Finalize" });
+    const message = parseListenMessage(JSON.stringify({ ...RESULTS, from_finalize: true }));
+    expect(message?.type === "Results" && message.from_finalize).toBe(true);
+  });
 });
 
 describe("audio", () => {
@@ -92,7 +99,7 @@ describe("audio", () => {
 });
 
 describe("openListen", () => {
-  it("sends binary PCM and CloseStream and routes parsed messages", () => {
+  it("sends binary PCM, Finalize and CloseStream and routes parsed messages", () => {
     const sent: unknown[] = [];
     const listeners: Record<string, (event: never) => void> = {};
     let opened = "";
@@ -119,9 +126,11 @@ describe("openListen", () => {
     expect(opened).toBe("wss://hub.example/v1/listen?language=de&token=tok");
     expect(socket.binaryType).toBe("arraybuffer");
     session.sendAudio(new Int16Array([1, -1]));
+    session.finalize();
     session.finish();
     expect(sent[0]).toEqual(new Uint8Array([1, 0, 255, 255]));
-    expect(sent[1]).toBe(CLOSE_STREAM);
+    expect(sent[1]).toBe(FINALIZE);
+    expect(sent[2]).toBe(CLOSE_STREAM);
 
     const message = listeners.message as (event: { data: unknown }) => void;
     message({ data: JSON.stringify(RESULTS) });

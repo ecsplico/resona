@@ -3,8 +3,9 @@
  * describe WebSockets, so the messages are written here by hand from the hub's
  * `streaming_routes.py`.
  *
- * Up: binary frames of raw `linear16` PCM (or the JSON audio frame `audioFrame` builds), then
- * `CLOSE_STREAM`. Down: `Results` (final, and interim with `interim_results`), `Error`, and one
+ * Up: binary frames of raw `linear16` PCM (or the JSON audio frame `audioFrame` builds), any
+ * number of `FINALIZE` flushes, then `CLOSE_STREAM`. Down: `Results` (final, and interim with
+ * `interim_results`; the final of a `FINALIZE` has `from_finalize: true`), `Error`, and one
  * closing `Metadata`; on an engine with `turn_events` (`/v1/listen/engines`) also `SpeechStarted`
  * (with `vad_events`) and `UtteranceEnd` (with `utterance_end_ms`).
  */
@@ -56,6 +57,8 @@ export interface ListenResults {
   is_final: boolean;
   /** The engine's end of speech on engines with `turn_events` opened with a turn param; else equal to `is_final`. */
   speech_final: boolean;
+  /** The final `Results` a `FINALIZE` produced (sent even when its transcript is empty). */
+  from_finalize?: boolean;
   channel: { alternatives: ListenAlternative[] };
 }
 
@@ -108,6 +111,12 @@ const MESSAGE_TYPES: Record<ListenMessage["type"], true> = {
   SpeechStarted: true,
   UtteranceEnd: true,
 };
+
+/**
+ * Flushes the audio sent so far: the hub answers with one final `Results` with
+ * `from_finalize: true` and keeps the stream open for more audio.
+ */
+export const FINALIZE = JSON.stringify({ type: "Finalize" });
 
 /** Ends the stream: the hub flushes the engine, sends the last `Results` and `Metadata`. */
 export const CLOSE_STREAM = JSON.stringify({ type: "CloseStream" });
@@ -186,6 +195,8 @@ export interface ListenSession {
   readonly socket: ListenSocket;
   /** One chunk of `linear16` PCM as a binary frame. */
   sendAudio(pcm: Int16Array): void;
+  /** Send `Finalize`; the hub answers with a final `Results` marked `from_finalize`, the stream stays open. */
+  finalize(): void;
   /** Send `CloseStream`; the hub answers with the last `Results` and `Metadata`, then closes. */
   finish(): void;
   /** Close the socket at once. */
@@ -208,6 +219,7 @@ export function openListen(options: OpenListenOptions): ListenSession {
   return {
     socket,
     sendAudio: (pcm) => socket.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+    finalize: () => socket.send(FINALIZE),
     finish: () => socket.send(CLOSE_STREAM),
     close: () => socket.close(),
   };

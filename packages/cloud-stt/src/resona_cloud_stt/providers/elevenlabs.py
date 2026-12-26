@@ -163,6 +163,9 @@ class _ElevenLabsStream:
     def __init__(self, ws, *, sample_rate: int):
         self._ws = ws
         self._sample_rate = sample_rate
+        # Manual commits whose committed transcript has not arrived yet: ElevenLabs does
+        # not mark it, so the next committed transcript after a commit counts as its answer.
+        self._finalizing = 0
 
     async def send_audio(self, pcm: bytes) -> None:
         await self._ws.send(json.dumps({
@@ -175,14 +178,30 @@ class _ElevenLabsStream:
     async def finish(self) -> None:
         # Force a final commit of whatever audio is still buffered server-side.
         try:
-            await self._ws.send(json.dumps({
-                "message_type": "input_audio_chunk",
-                "audio_base_64": "",
-                "commit": True,
-                "sample_rate": self._sample_rate,
-            }))
+            await self._commit()
         except Exception:  # noqa: BLE001
             pass
+
+    async def finalize(self) -> None:
+        """Commit the buffered audio; the committed transcript is marked ``from_finalize``.
+
+        ElevenLabs may refuse very frequent commits (``commit_throttled``) and can close
+        the session then."""
+        self._finalizing += 1
+        await self._commit()
+
+    async def keep_alive(self) -> None:
+        """ElevenLabs has no keepalive message and closes a stream without audio
+        activity, so this sends 100 ms of silence (billed as audio)."""
+        await self.send_audio(b"\x00\x00" * (self._sample_rate // 10))
+
+    async def _commit(self) -> None:
+        await self._ws.send(json.dumps({
+            "message_type": "input_audio_chunk",
+            "audio_base_64": "",
+            "commit": True,
+            "sample_rate": self._sample_rate,
+        }))
 
     async def close(self) -> None:
         try:
@@ -205,7 +224,12 @@ class _ElevenLabsStream:
             if mtype == "partial_transcript":
                 yield StreamTranscript(text=msg.get("text", ""), is_final=False)
             elif mtype in ("committed_transcript", "committed_transcript_with_timestamps"):
-                yield StreamTranscript(text=msg.get("text", ""), is_final=True)
+                from_finalize = self._finalizing > 0
+                if from_finalize:
+                    self._finalizing -= 1
+                yield StreamTranscript(
+                    text=msg.get("text", ""), is_final=True, from_finalize=from_finalize,
+                )
             elif mtype and mtype.endswith("error"):
                 log.error("elevenlabs stream error: %s", msg.get("error") or msg)
             # session_started and unknown types ignored

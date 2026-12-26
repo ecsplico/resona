@@ -34,6 +34,7 @@ def test_health(client):
     assert body["status"] == "ok"
     assert "engine" in body
     assert isinstance(body["models"], list)
+    assert body["live_finalize"] is True
 
 
 def test_transcribe_returns_text(client, mock_transcriber):

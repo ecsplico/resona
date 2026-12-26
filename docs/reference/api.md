@@ -579,8 +579,12 @@ without words is sent with an empty transcript), and the provider's `SpeechStart
 ```
 
 `private=true` (the default) never reaches a cloud engine, turn-detection params included.
-`CloseStream` (or `Finalize`) flushes the engine (after `ffmpeg` drained); the closing `Metadata`
-names the engine in `engine` and `model_info`.
+
+| Control frame | Behaviour |
+|---------------|-----------|
+| `{"type": "Finalize"}` | Flushes the audio sent so far into a final `Results` with `from_finalize: true` and keeps the stream open: audio sent afterwards is transcribed as a new segment. Local engine-servers of the same release always answer, also with an empty transcript; older ones get an empty `from_finalize` answer from the hub (their audio stays in the current segment). An empty answer from a cloud provider is forwarded too, but a provider may send nothing when no audio was buffered. ElevenLabs commits on every Finalize and may refuse very frequent commits with `commit_throttled`, which can close the session. With container audio (no `encoding`) the hub does not drain `ffmpeg` here, so audio sent shortly before `Finalize` may land in the next segment |
+| `{"type": "KeepAlive"}` | Keeps a cloud stream open through a pause without audio: Deepgram gets its `KeepAlive`, ElevenLabs (no keepalive message) 100 ms of silence, which it bills as audio. Local engines never time out an idle stream, so it is ignored there |
+| `{"type": "CloseStream"}` | Flushes the engine (after `ffmpeg` drained), sends the last `Results` and the closing `Metadata`, which names the engine in `engine` and `model_info`, then closes |
 
 #### Prerecorded: `POST /v1/listen`
 

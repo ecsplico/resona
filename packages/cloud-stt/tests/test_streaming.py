@@ -151,6 +151,65 @@ def test_elevenlabs_send_audio_and_commit():
     assert json.loads(ws.sent[-1])["commit"] is True
 
 
+def test_deepgram_finalize_and_keep_alive_frames():
+    from resona_cloud_stt.providers.deepgram import _DeepgramStream
+    ws = _FakeProviderWS()
+    s = _DeepgramStream(ws)
+    asyncio.run(s.finalize())
+    asyncio.run(s.keep_alive())
+    assert [json.loads(m) for m in ws.sent] == [{"type": "Finalize"}, {"type": "KeepAlive"}]
+
+
+def test_deepgram_marks_the_finalize_result():
+    from resona_cloud_stt.providers.deepgram import _DeepgramStream
+    ws = _FakeProviderWS([
+        json.dumps({"type": "Results", "is_final": True,
+                    "channel": {"alternatives": [{"transcript": "guten"}]}}),
+        json.dumps({"type": "Results", "is_final": True, "from_finalize": True,
+                    "channel": {"alternatives": [{"transcript": "tag"}]}}),
+    ])
+    out = asyncio.run(_collect_finalize(_DeepgramStream(ws)))
+    assert out == [("guten", False), ("tag", True)]
+
+
+async def _collect_finalize(session):
+    return [(t.text, t.from_finalize) async for t in session]
+
+
+def test_elevenlabs_finalize_commits_and_marks_the_next_commit():
+    from resona_cloud_stt.providers.elevenlabs import _ElevenLabsStream
+    ws = _FakeProviderWS([
+        json.dumps({"message_type": "committed_transcript", "text": "vad commit"}),
+        json.dumps({"message_type": "partial_transcript", "text": "gut"}),
+        json.dumps({"message_type": "committed_transcript", "text": "guten tag"}),
+        json.dumps({"message_type": "committed_transcript", "text": "danach"}),
+    ])
+    s = _ElevenLabsStream(ws, sample_rate=16000)
+
+    async def run():
+        out = []
+        async for t in s:
+            out.append((t.text, t.from_finalize))
+            if t.text == "vad commit":
+                await s.finalize()  # the client finalizes after the first VAD commit
+        return out
+
+    assert asyncio.run(run()) == [
+        ("vad commit", False), ("gut", False), ("guten tag", True), ("danach", False),
+    ]
+    commit = json.loads(ws.sent[0])
+    assert commit["commit"] is True and commit["audio_base_64"] == ""
+
+
+def test_elevenlabs_keep_alive_sends_silence():
+    from resona_cloud_stt.providers.elevenlabs import _ElevenLabsStream
+    ws = _FakeProviderWS()
+    asyncio.run(_ElevenLabsStream(ws, sample_rate=16000).keep_alive())
+    chunk = json.loads(ws.sent[0])
+    assert chunk["commit"] is False
+    assert base64.b64decode(chunk["audio_base_64"]) == b"\x00\x00" * 1600  # 100 ms at 16 kHz
+
+
 # ── Keyterms ─────────────────────────────────────────────────────────
 
 def _capture_connect(monkeypatch):

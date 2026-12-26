@@ -30,11 +30,12 @@ Returns liveness status plus the active engine name and loaded model.
   "status": "ok",
   "engine": "faster-whisper",
   "models": ["large-v3"],
-  "loaded": true
+  "loaded": true,
+  "live_finalize": true
 }
 ```
 
-The model name is read from `DEFAULT_FASTWHISPER_MODEL` / `DEFAULT_WHISPER_MODEL` / `DEFAULT_VOXTRAL_MODEL` depending on the active engine. `loaded` is `false` before the first load and after an idle unload (`RESONA_ENGINE_UNLOAD_AFTER`, see [environment](../configuration/environment.md)); the next request loads the model again.
+The model name is read from `DEFAULT_FASTWHISPER_MODEL` / `DEFAULT_WHISPER_MODEL` / `DEFAULT_VOXTRAL_MODEL` depending on the active engine. `loaded` is `false` before the first load and after an idle unload (`RESONA_ENGINE_UNLOAD_AFTER`, see [environment](../configuration/environment.md)); the next request loads the model again. `live_finalize` tells the hub that `/ws/live` answers `{"type": "finalize"}`; a hub answers a client `Finalize` itself for an engine-server that does not report it.
 
 ---
 
@@ -132,6 +133,7 @@ VAD-based live transcription with partial/confirmed output. Uses `LiveTranscribe
 | `type` | Additional fields | Description |
 |--------|------------------|-------------|
 | `"audio"` | `data` (base64 PCM int16), `sample_rate` | Stream audio continuously |
+| `"finalize"` | — | Flush the audio so far into one `"final"` with `from_finalize: true` and keep the session open; later audio starts a new segment |
 | `"stop"` | — | Flush remaining audio and close |
 | `"config"` | `language` | Change transcription language at runtime |
 
@@ -140,7 +142,7 @@ VAD-based live transcription with partial/confirmed output. Uses `LiveTranscribe
 | `type` | Additional fields | Description |
 |--------|------------------|-------------|
 | `"partial"` | `text`, `confirmed` | Current unstable hypothesis + stable confirmed portion |
-| `"final"` | `text` | Confirmed stable text for a completed utterance |
+| `"final"` | `text`, `delta`, `from_finalize` (finalize only) | Confirmed stable text for a completed utterance; the answer to `"finalize"` has `from_finalize: true` and is sent even when `delta` is empty |
 | `"stopped"` | — | Session stopped; final confirmed text already sent |
 | `"error"` | `message` | Error during processing |
 | `"keepalive"` | — | Sent every 30 s of client silence |

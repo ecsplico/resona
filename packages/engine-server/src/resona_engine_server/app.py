@@ -131,6 +131,8 @@ async def health():
         "engine": engine_name,
         "models": [model],
         "loaded": unloader.loaded(),
+        # /ws/live answers {"type": "finalize"}; a hub forwards Finalize only then.
+        "live_finalize": True,
     }
 
 
