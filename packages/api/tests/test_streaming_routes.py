@@ -398,9 +398,10 @@ def _listen_client() -> TestClient:
     return TestClient(app)
 
 
-def _local(name="faster-whisper", available=True) -> reg.EngineInfo:
+def _local(name="faster-whisper", available=True, live_finalize=False) -> reg.EngineInfo:
     return reg.EngineInfo(name=name, kind="local", capabilities=["stt"], private=True,
-                          available=available, models=["large-v3"], url="http://e:7001")
+                          available=available, models=["large-v3"], url="http://e:7001",
+                          live_finalize=live_finalize)
 
 
 def _cloud(provider: str, model: str) -> reg.EngineInfo:
@@ -1014,7 +1015,7 @@ def _next_results(ws) -> dict:
 def test_finalize_on_local_bridge_flushes_and_keeps_the_stream_open(monkeypatch, client_headers, org_a):
     engine_ws = _FlushingEngineWS()
     monkeypatch.setattr(sr.websockets, "connect", lambda url, **k: _FakeConnect(engine_ws))
-    monkeypatch.setattr(reg, "resolve", lambda *a, **k: _local())
+    monkeypatch.setattr(reg, "resolve", lambda *a, **k: _local(live_finalize=True))
     app = FastAPI()
     app.include_router(sr.router)
     with TestClient(app) as c:
@@ -1038,6 +1039,50 @@ def test_finalize_on_local_bridge_flushes_and_keeps_the_stream_open(monkeypatch,
     assert [m["type"] for m in engine_ws.sent] == [
         "audio", "finalize", "finalize", "audio", "finalize", "stop",
     ]
+
+
+class _PreFinalizeEngineWS(_FlushingEngineWS):
+    """An engine-server predating finalize: ignores unknown frames, and ``stop`` flushes
+    all audio as one final."""
+
+    async def send(self, msg):
+        frame = json.loads(msg)
+        self.sent.append(frame)
+        if frame["type"] == "audio":
+            self._audio += 1
+        elif frame["type"] == "stop":
+            if self._audio:
+                await self._queue.put(json.dumps({"type": "final", "text": "alles", "delta": "alles"}))
+            await self._queue.put(json.dumps({"type": "stopped"}))
+            await self._queue.put(_SENTINEL)
+
+
+def test_finalize_on_engine_without_live_finalize_is_answered_by_the_hub(
+    monkeypatch, client_headers, org_a,
+):
+    engine_ws = _PreFinalizeEngineWS()
+    monkeypatch.setattr(sr.websockets, "connect", lambda url, **k: _FakeConnect(engine_ws))
+    monkeypatch.setattr(reg, "resolve", lambda *a, **k: _local(live_finalize=False))
+    app = FastAPI()
+    app.include_router(sr.router)
+    with TestClient(app) as c:
+        c.headers.update(client_headers(org_a))
+        with c.websocket_connect("/v1/listen?encoding=linear16") as ws:
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            answer = _next_results(ws)
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            rest = _until_metadata(ws)
+
+    assert answer["is_final"] is True and answer["from_finalize"] is True
+    assert answer["channel"]["alternatives"][0]["transcript"] == ""
+    # The audio stays in the engine's segment and arrives once, at CloseStream.
+    results = [m for m in rest if m["type"] == "Results"]
+    assert [(m["channel"]["alternatives"][0]["transcript"], m["from_finalize"]) for m in results] == [
+        ("alles", False),
+    ]
+    assert rest[-1]["type"] == "Metadata"
+    assert [m["type"] for m in engine_ws.sent] == ["audio", "stop"]  # Finalize not forwarded
 
 
 class _IdleDeepgramSocket:

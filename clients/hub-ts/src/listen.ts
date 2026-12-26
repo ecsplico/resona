@@ -195,6 +195,8 @@ export interface ListenSession {
   readonly socket: ListenSocket;
   /** One chunk of `linear16` PCM as a binary frame. */
   sendAudio(pcm: Int16Array): void;
+  /** Send `Finalize`; the hub answers with a final `Results` marked `from_finalize`, the stream stays open. */
+  finalize(): void;
   /** Send `CloseStream`; the hub answers with the last `Results` and `Metadata`, then closes. */
   finish(): void;
   /** Close the socket at once. */
@@ -217,6 +219,7 @@ export function openListen(options: OpenListenOptions): ListenSession {
   return {
     socket,
     sendAudio: (pcm) => socket.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+    finalize: () => socket.send(FINALIZE),
     finish: () => socket.send(CLOSE_STREAM),
     close: () => socket.close(),
   };

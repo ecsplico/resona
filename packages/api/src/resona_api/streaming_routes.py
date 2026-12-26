@@ -405,7 +405,8 @@ class ClientAudio:
     (mono, ``sample_rate``) comes out instead. :meth:`frames` yields ``("audio",
     pcm)`` and ``("text", frame)``; a ``CloseStream`` frame comes only after ffmpeg
     has drained. ``Finalize`` passes through at once: draining would end the
-    container stream, so audio still inside ffmpeg goes into the next segment.
+    container stream, so audio sent shortly before a Finalize may land in the
+    next segment.
     Iteration ends at client disconnect and raises :class:`StreamAborted` when
     decoding cannot go on.
     ffmpeg is killed when iteration stops (use ``contextlib.aclosing``).
@@ -656,6 +657,7 @@ async def _run_local_bridge(websocket, info, *, language, sample_rate, channels,
                 audio=audio, sample_rate=sample_rate, channels=channels,
                 interim_results=interim_results, pipeline=pipeline,
                 request_id=request_id, models=models, engine=info.name,
+                live_finalize=info.live_finalize,
             )
     except StreamAborted as exc:
         await _send_error(websocket, exc.message)
@@ -738,10 +740,15 @@ async def _bridge(
     request_id: str,
     models: list[str],
     engine: str | None = None,
+    live_finalize: bool = False,
 ) -> None:
     """Pump audio client->engine and translated transcripts engine->client.
 
-    Raises :class:`StreamAborted` when the client audio cannot be decoded.
+    ``live_finalize`` (the engine's ``/health``) says whether the engine answers
+    ``finalize``; without it the hub answers a client ``Finalize`` itself with an
+    empty final ``Results`` (``from_finalize``) and the audio stays in the engine's
+    current segment. Raises :class:`StreamAborted` when the client audio cannot be
+    decoded.
     """
 
     async def client_to_engine():
@@ -754,6 +761,11 @@ async def _bridge(
                             "data": base64.b64encode(data).decode("ascii"),
                             "sample_rate": sample_rate,
                         }))
+                    elif not live_finalize and _control_type(data) == _FINALIZE:
+                        # An engine-server predating finalize would never answer it.
+                        await client_ws.send_json(deepgram_results(
+                            "", is_final=True, channels=channels, from_finalize=True,
+                        ))
                     elif not await _handle_control(data, engine_ws, sample_rate):
                         break  # CloseStream -> stop reading client
         finally:

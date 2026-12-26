@@ -183,7 +183,10 @@ class _ElevenLabsStream:
             pass
 
     async def finalize(self) -> None:
-        """Commit the buffered audio; the committed transcript is marked ``from_finalize``."""
+        """Commit the buffered audio; the committed transcript is marked ``from_finalize``.
+
+        ElevenLabs may refuse very frequent commits (``commit_throttled``) and can close
+        the session then."""
         self._finalizing += 1
         await self._commit()
 
