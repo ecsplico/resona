@@ -194,6 +194,15 @@ def _milliseconds(name: str, value: str, *, minimum: int) -> int:
     return number
 
 
+TURN_PARAMS = ("endpointing", "utterance_end_ms", "vad_events")
+"""Params that ask for turns; ``smart_format`` only formats."""
+
+
+def asks_for_turns(options: dict | None) -> bool:
+    """Whether :func:`turn_detection_options` holds a turn param (:data:`TURN_PARAMS`)."""
+    return bool(options) and any(name in options for name in TURN_PARAMS)
+
+
 def turn_detection_options(qp: QueryParams) -> dict | None:
     """Deepgram turn-detection params of the query, typed, for a cloud stream's ``options``.
 
@@ -680,7 +689,7 @@ async def _run_cloud_bridge(websocket, info, *, language, loop, sample_rate, cha
             audio=ClientAudio(websocket, sniff=decode, sample_rate=sample_rate),
             channels=channels, interim_results=interim_results,
             pipeline=pipeline, request_id=request_id, models=models, engine=info.name,
-            turn_detection=turn_detection is not None and _turn_events(info),
+            turn_detection=asks_for_turns(turn_detection) and _turn_events(info),
         )
     except StreamAborted as exc:
         await _send_error(websocket, exc.message)
@@ -808,10 +817,11 @@ async def _bridge_cloud(
 
     Final segments become ``is_final`` Deepgram ``Results``; interim hypotheses
     are forwarded only when the client requested ``interim_results``. Turn events
-    (``SpeechStarted``, ``UtteranceEnd``) go out unchanged and finals carry the
-    provider's ``speech_final``; with ``turn_detection`` a final that ends the speech
-    goes out even without words, so the end of the turn reaches the client (without
-    it, empty finals stay dropped). A closing
+    (``SpeechStarted``, ``UtteranceEnd``) go out unchanged. With ``turn_detection``
+    (the client sent a turn param) finals carry the provider's ``speech_final`` and a
+    final that ends the speech goes out even without words, so the end of the turn
+    reaches the client; without it every final has ``speech_final: true`` and empty
+    finals stay dropped, as before. A closing
     ``Metadata`` is always sent, unless the client audio could not be decoded
     (:class:`StreamAborted` is raised then).
     """
@@ -846,7 +856,7 @@ async def _bridge_cloud(
                 if text or (turn_detection and transcript.speech_final):
                     await client_ws.send_json(deepgram_results(
                         text, is_final=True, channels=channels,
-                        speech_final=transcript.speech_final,
+                        speech_final=transcript.speech_final if turn_detection else None,
                     ))
             elif interim_results and transcript.text:
                 await client_ws.send_json(

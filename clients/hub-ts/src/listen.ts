@@ -54,7 +54,7 @@ export interface ListenResults {
   duration: number;
   start: number;
   is_final: boolean;
-  /** The engine's end of speech on engines with `turn_events`; else equal to `is_final`. */
+  /** The engine's end of speech on engines with `turn_events` opened with a turn param; else equal to `is_final`. */
   speech_final: boolean;
   channel: { alternatives: ListenAlternative[] };
 }

@@ -847,7 +847,12 @@ def test_listen_cloud_without_turn_params_opens_stream_as_before(
     assert captured["kw"].get("options") is None
 
 
-def test_listen_cloud_drops_empty_finals_without_turn_params(monkeypatch, cloud_org, client_headers):
+@pytest.mark.parametrize("extra", ["", "&smart_format=true"])
+def test_listen_cloud_finals_without_turn_params_behave_as_before(
+    monkeypatch, cloud_org, client_headers, extra,
+):
+    """Deepgram endpoints by default; without a turn param every final still ends the
+    speech and empty finals stay dropped, so no client waits for a turn end it never gets."""
     from resona_cloud_stt.streaming import StreamTranscript
     app, _session, _ = _cloud_app(monkeypatch, "deepgram", [
         StreamTranscript("guten tag", True, speech_final=False),
@@ -855,12 +860,13 @@ def test_listen_cloud_drops_empty_finals_without_turn_params(monkeypatch, cloud_
     ])
     with TestClient(app) as c:
         c.headers.update(client_headers(cloud_org))
-        with c.websocket_connect("/v1/listen?engine=deepgram&encoding=linear16&private=false") as ws:
+        url = f"/v1/listen?engine=deepgram&encoding=linear16&private=false{extra}"
+        with c.websocket_connect(url) as ws:
             ws.send_text(json.dumps({"type": "CloseStream"}))
             messages = _until_metadata(ws)
     results = [m for m in messages if m["type"] == "Results"]
     assert [(m["channel"]["alternatives"][0]["transcript"], m["speech_final"]) for m in results] == [
-        ("guten tag", False),
+        ("guten tag", True),
     ]
 
 
