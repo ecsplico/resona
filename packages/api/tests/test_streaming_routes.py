@@ -590,6 +590,23 @@ def test_listen_accepts_deepgram_params_and_passes_keyterms(local_listen):
     assert messages[-1]["type"] == "Metadata" and messages[-1]["engine"] == "faster-whisper"
 
 
+@pytest.mark.parametrize("param", ["endpointing=soon", "utterance_end_ms=0"])
+def test_listen_local_engine_ignores_invalid_turn_values(local_listen, param):
+    """Local engines never used these params: a value Deepgram would refuse still streams."""
+    from starlette.websockets import WebSocketDisconnect
+
+    client, fake_ws, _ = local_listen
+    with client.websocket_connect(f"/v1/listen?encoding=linear16&{param}") as ws:
+        ws.send_bytes(b"\x00\x01" * 160)
+        ws.send_text(json.dumps({"type": "CloseStream"}))
+        messages = _until_metadata(ws)
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            ws.receive_json()
+    assert [m["type"] for m in messages] == ["Results", "Metadata"]
+    assert messages[0]["channel"]["alternatives"][0]["transcript"] == "hallo"
+    assert excinfo.value.code == 1000
+
+
 def test_listen_model_selects_an_engine_the_org_can_stream(local_listen):
     client, _, seen = local_listen
     with client.websocket_connect("/v1/listen?encoding=linear16&model=faster-whisper") as ws:
@@ -898,6 +915,21 @@ def test_listen_rejects_invalid_turn_detection(monkeypatch, cloud_org, client_he
     assert msg["type"] == "Error" and param.split("=")[0] in msg["description"]
     assert excinfo.value.code == 1003
     assert "provider" not in captured
+
+
+def test_listen_elevenlabs_ignores_turn_values(monkeypatch, cloud_org, client_headers):
+    """A provider without turn events never gets the params, so their values are not checked."""
+    from resona_cloud_stt.streaming import StreamTranscript
+
+    app, _session, captured = _cloud_app(monkeypatch, "elevenlabs", [StreamTranscript("hallo", True)])
+    query = "engine=elevenlabs&encoding=linear16&private=false&endpointing=soon&vad_events=true"
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?{query}") as ws:
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            messages = _until_metadata(ws)
+    assert captured["kw"].get("options") is None
+    assert [m["type"] for m in messages] == ["Results", "Metadata"]
 
 
 def test_turn_detection_options():

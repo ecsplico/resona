@@ -558,7 +558,7 @@ the ones that report turns (today the cloud engine `deepgram`; local engines `fa
 | `encoding`, `sample_rate`, `channels` | `encoding=linear16` (or `pcm_s16le`/`s16le`): raw PCM frames. No `encoding`: the first binary frame is sniffed; container audio (WebM, Ogg, WAV, MP4/M4A, FLAC, MP3 with ID3) is decoded by `ffmpeg` on the hub into mono linear16 at `sample_rate` (default 16000); without `ffmpeg` the hub sends an `Error` frame and closes with `1011` |
 | `keyterm` (repeatable) | Vocabulary hints, merged with the postprocess profile's `initial_prompt`: local engines get them as the Whisper `initial_prompt`, cloud providers as `keyterms` |
 | `interim_results` | Interim `Results` (`is_final: false`) |
-| `endpointing`, `utterance_end_ms`, `vad_events`, `smart_format` | Turn detection: passed to the provider of an engine with `turn_events` (`endpointing` = `true`/`false` or milliseconds of silence, `utterance_end_ms` = milliseconds > 0); valid values are ignored by local engines. An invalid value closes the socket with an `Error` frame and `1003` on every engine |
+| `endpointing`, `utterance_end_ms`, `vad_events`, `smart_format` | Turn detection: passed to the provider of an engine with `turn_events` (`endpointing` = `true`/`false` or milliseconds of silence, `utterance_end_ms` = milliseconds > 0); there an invalid value closes the socket with an `Error` frame and `1003`. Local engines and other providers ignore them, whatever their value |
 | `profile`, `private` | Resona: postprocess profile for final transcripts; `private=false` allows cloud providers (needs `cloud_enabled`) |
 | `punctuate`, `utterances`, `diarize`, `filler_words`, `mip_opt_out` | Accepted and ignored |
 

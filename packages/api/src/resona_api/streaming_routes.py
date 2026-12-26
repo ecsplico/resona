@@ -28,8 +28,10 @@ ignored (``model=nova-3`` from a Deepgram SDK means "the default").
 postprocess profile's ``initial_prompt`` as their ``initial_prompt``; cloud
 bridges pass them to the provider as ``keyterms``. The turn-detection params
 ``endpointing``, ``utterance_end_ms``, ``vad_events`` and ``smart_format``
-(:func:`turn_detection_options`) go to the provider on cloud bridges and are
-ignored by local engines. Other Deepgram params (``mip_opt_out``,
+(:func:`turn_detection_options`) go to the provider of an engine with turn events
+(Deepgram), checked once that engine is admitted (an invalid value: ``Error`` +
+1003); local engines and other providers ignore them, whatever their value. Other
+Deepgram params (``mip_opt_out``,
 ``punctuate``, ``utterances``, ``diarize``, ``filler_words``) are accepted and
 ignored.
 
@@ -565,12 +567,6 @@ async def listen(websocket: WebSocket):
         })
         await _close(websocket, code=1003)
         return
-    try:
-        turn_detection = turn_detection_options(qp)
-    except ValueError as exc:
-        await websocket.send_json({"type": "Error", "description": str(exc)})
-        await _close(websocket, code=1003)
-        return
 
     # Admit the whole chain (settings, engine, postprocess profile) before any audio flows.
     try:
@@ -613,6 +609,13 @@ async def listen(websocket: WebSocket):
             websocket, info, language=language, initial_prompt=keyterm_prompt(terms), **common,
         )
     elif _streamable(info):
+        # Only a stream that uses the turn params checks them; other engines ignore them.
+        try:
+            turn_detection = turn_detection_options(qp) if _turn_events(info) else None
+        except ValueError as exc:
+            await websocket.send_json({"type": "Error", "description": str(exc)})
+            await _close(websocket, code=1003)
+            return
         await _run_cloud_bridge(
             websocket, info, language=language, loop=loop, keyterms=terms,
             turn_detection=turn_detection, **common,
