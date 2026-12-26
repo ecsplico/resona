@@ -6,12 +6,15 @@ from .registry import (
     DEFAULT_VOICES,
     PROVIDER_ENV_KEYS,
     PROVIDERS,
+    STREAMING_PROVIDERS,
     get_provider,
+    supports_streaming,
 )
-from .types import SpeechResult
+from .types import SpeechResult, SpeechStream
 
 __all__ = [
     "SpeechResult",
+    "SpeechStream",
     "CloudTTSError",
     "MissingAPIKeyError",
     "ProviderHTTPError",
@@ -20,5 +23,7 @@ __all__ = [
     "DEFAULT_MODELS",
     "DEFAULT_VOICES",
     "CONTENT_TYPES",
+    "STREAMING_PROVIDERS",
     "get_provider",
+    "supports_streaming",
 ]

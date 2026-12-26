@@ -168,7 +168,9 @@ curl http://localhost:7000/v1/audio/speech \
   --output speech.mp3
 ```
 
-The response is a binary audio stream. `Content-Type` is set to the MIME type of the requested
+The response is a binary audio stream; engines that can stream (ElevenLabs, local Piper and
+Kokoro) send it chunked while it is synthesized, so playback can start before the whole text
+is spoken. `Content-Type` is set to the MIME type of the requested
 format (e.g. `audio/mpeg` for MP3).
 
 ---

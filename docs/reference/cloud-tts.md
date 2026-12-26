@@ -61,6 +61,22 @@ Every provider `synthesize()` function returns a `SpeechResult` TypedDict:
 | `audio` | bytes | Raw audio in the requested format |
 | `content_type` | str | MIME type (e.g. `"audio/mpeg"`) |
 
+## Streaming
+
+Providers in `STREAMING_PROVIDERS` (`supports_streaming(name)`; today `elevenlabs`, via its
+`/v1/text-to-speech/{voice_id}/stream` endpoint) also have `synthesize_stream()`, with the same
+arguments as `synthesize()`. It returns a `SpeechStream` TypedDict `{content_type, chunks}`:
+`chunks` yields the audio as the provider sends it. Argument errors (`CloudTTSError`) raise from
+`synthesize_stream()` itself; the request opens with the first `next(chunks)`, so a
+`ProviderHTTPError` raises there.
+
+```python
+stream = get_provider("elevenlabs").synthesize_stream("Hallo", api_key=key)
+with open("speech.mp3", "wb") as f:
+    for chunk in stream["chunks"]:
+        f.write(chunk)
+```
+
 ## Error hierarchy
 
 ```

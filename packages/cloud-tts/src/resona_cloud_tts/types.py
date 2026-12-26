@@ -1,4 +1,5 @@
-"""Normalized result type shared by every cloud TTS provider."""
+"""Normalized result types shared by every cloud TTS provider."""
+from collections.abc import Iterator
 from typing import TypedDict
 
 
@@ -9,3 +10,13 @@ class SpeechResult(TypedDict):
     """
     audio: bytes
     content_type: str
+
+
+class SpeechStream(TypedDict):
+    """Return type of ``synthesize_stream()`` (providers in ``STREAMING_PROVIDERS``).
+
+    ``chunks`` yields the encoded audio as the provider sends it; the request
+    opens with the first ``next()``, so provider errors surface there.
+    """
+    content_type: str
+    chunks: Iterator[bytes]

@@ -537,7 +537,12 @@ OpenAI-compatible text-to-speech. Only cloud engines support TTS; requesting a l
 | `engine` | string | no | Engine name (`"openai"`, `"elevenlabs"`, `"deepgram"`) |
 | `private` | bool | no | Always `false` for TTS (cloud only) |
 
-Returns raw audio bytes with the appropriate `Content-Type` header.
+Returns raw audio bytes with the appropriate `Content-Type` header. Engines that can stream
+(ElevenLabs, the local engines Piper and Kokoro) send the audio while it is synthesized, so the
+body may arrive chunked (`Transfer-Encoding: chunked`, no `Content-Length`); a local engine
+streams a WAV whose header sizes are `0xFFFFFFFF` (length unknown). Other engines send the
+complete audio. An error before the first audio byte is a normal error response; an engine
+error after it ends the body early and is logged on the hub.
 
 ---
 

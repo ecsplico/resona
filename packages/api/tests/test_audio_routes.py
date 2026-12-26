@@ -1,4 +1,5 @@
 """Tests for the OpenAI-compatible /v1/audio/* + /v1/engines routes."""
+import asyncio
 import hashlib
 import json
 import threading
@@ -154,6 +155,116 @@ def test_speech_private_yields_409(client):
         )
     assert resp.status_code == 409
 
+
+# ── /v1/audio/speech: streaming engines ─────────────────────────────────────
+
+ELEVENLABS = reg.EngineInfo("elevenlabs", "cloud", ["stt", "tts"], False, True, [], provider="elevenlabs")
+SPEECH_BODY = {"input": "hallo welt", "engine": "elevenlabs", "private": False}
+
+
+async def _asgi_post(app, path: str, body: dict, headers: dict, on_body) -> tuple[int, dict]:
+    """POST through the ASGI app itself; ``on_body`` sees each body message as the server sends it."""
+    payload = json.dumps(body).encode()
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+        await asyncio.Event().wait()  # the client never disconnects
+
+    start: dict = {}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            start.update(message)
+        elif message.get("body"):
+            on_body(message["body"])
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+        "query_string": b"", "server": ("test", 80), "client": ("test", 1234),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in
+                    {**headers, "Content-Type": "application/json"}.items()],
+    }
+    await app(scope, receive, send)
+    return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}
+
+
+def test_speech_sends_the_first_chunk_before_the_engine_produces_the_last(
+    test_app, fresh_org, client_headers, store_settings,
+):
+    store_settings(fresh_org, cloud_enabled=True)
+    events: list[str] = []
+    client_has_first = threading.Event()
+
+    def chunks():
+        for n, chunk in enumerate((b"one", b"two", b"three")):
+            if n:
+                # The engine pauses between chunks; a route that buffers the
+                # body never lets the client see "one" here (bounded wait).
+                client_has_first.wait(5)
+            events.append(f"produced:{chunk.decode()}")
+            yield chunk
+
+    def on_body(chunk: bytes):
+        events.append(f"client:{chunk.decode()}")
+        client_has_first.set()
+
+    with patch.object(reg, "resolve", return_value=ELEVENLABS), \
+         patch.object(reg, "stream_tts", return_value={"content_type": "audio/mpeg", "chunks": chunks()}), \
+         patch.object(reg, "run_tts", side_effect=AssertionError("streaming engine")):
+        status, headers = asyncio.run(_asgi_post(
+            test_app, "/v1/audio/speech", SPEECH_BODY, client_headers(fresh_org), on_body))
+
+    assert status == 200
+    assert headers["content-type"] == "audio/mpeg"
+    assert events.index("client:one") < events.index("produced:three")
+    assert [e for e in events if e.startswith("client:")] == ["client:one", "client:two", "client:three"]
+
+
+def _failing_stream(*chunks: bytes):
+    from resona_cloud_tts.errors import ProviderHTTPError
+
+    def gen():
+        yield from chunks
+        raise ProviderHTTPError("elevenlabs", 401, "bad key")
+    return {"content_type": "audio/mpeg", "chunks": gen()}
+
+
+def test_speech_stream_error_before_first_chunk_answers_like_a_batch_error(
+    fresh_client, fresh_org, store_settings,
+):
+    from resona_cloud_tts.errors import ProviderHTTPError
+
+    store_settings(fresh_org, cloud_enabled=True)
+    with patch.object(reg, "resolve", return_value=ELEVENLABS):
+        with patch.object(reg, "stream_tts", return_value=None), \
+             patch.object(reg, "run_tts", side_effect=ProviderHTTPError("elevenlabs", 401, "bad key")):
+            batch = fresh_client.post("/v1/audio/speech", json=SPEECH_BODY)
+        with patch.object(reg, "stream_tts", return_value=_failing_stream()):
+            streamed = fresh_client.post("/v1/audio/speech", json=SPEECH_BODY)
+
+    assert batch.status_code == streamed.status_code == 502
+    assert streamed.json() == batch.json()
+
+
+def test_speech_stream_error_after_first_chunk_ends_the_body_and_logs(
+    fresh_client, fresh_org, store_settings, caplog,
+):
+    store_settings(fresh_org, cloud_enabled=True)
+    with patch.object(reg, "resolve", return_value=ELEVENLABS), \
+         patch.object(reg, "stream_tts", return_value=_failing_stream(b"one", b"two")), \
+         caplog.at_level("WARNING", logger="resona_api.audio_routes"):
+        resp = fresh_client.post("/v1/audio/speech", json=SPEECH_BODY)
+
+    assert resp.status_code == 200
+    assert resp.content == b"onetwo"
+    [record] = [r for r in caplog.records if r.name == "resona_api.audio_routes"]
+    assert "elevenlabs" in record.getMessage()
+    assert "hallo welt" not in record.getMessage()
 
 
 # ── /v1/audio/transcriptions: adapter onto the job path ─────────────────────

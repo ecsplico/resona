@@ -4,6 +4,9 @@ from types import ModuleType
 
 PROVIDERS: set[str] = {"openai", "elevenlabs", "deepgram"}
 
+# Providers whose module also has ``synthesize_stream`` (audio sent while synthesized).
+STREAMING_PROVIDERS: set[str] = {"elevenlabs"}
+
 PROVIDER_ENV_KEYS: dict[str, str] = {
     "openai": "OPENAI_API_KEY",
     "elevenlabs": "ELEVENLABS_API_KEY",
@@ -30,6 +33,11 @@ CONTENT_TYPES: dict[str, str] = {
     "flac": "audio/flac",
     "wav": "audio/wav",
 }
+
+
+def supports_streaming(name: str) -> bool:
+    """Whether provider ``name`` can stream its audio (``synthesize_stream``)."""
+    return name in STREAMING_PROVIDERS
 
 
 def get_provider(name: str) -> ModuleType:

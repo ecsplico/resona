@@ -4,13 +4,14 @@ Tiny (82M), Apache-2.0, CPU-realtime, cross-platform. Preset style voices (no
 zero-shot cloning). Ported from Voicebox's ``kokoro_backend.py``.
 """
 import logging
+from collections.abc import Iterator
 
 import numpy as np
 
 from resona_asr_core.model_cache import configure_model_cache
 
-from ..audio import to_numpy, wav_result
-from ..types import SpeechResult
+from ..audio import to_numpy, wav_result, wav_stream
+from ..types import SpeechResult, SpeechStream
 from ._base import lazy_import, seed_torch, torch_device
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ class KokoroEngine:
             )
         return self._pipelines[code]
 
-    def synthesize_array(
+    def synthesize_chunks(
         self,
         text: str,
         *,
@@ -67,17 +68,23 @@ class KokoroEngine:
         speed: float = 1.0,
         seed: int | None = None,
         **_kwargs,
-    ) -> tuple[np.ndarray, int]:
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Yield ``(float32 samples, SAMPLE_RATE)`` per segment Kokoro synthesizes;
+        one second of silence when it produces none."""
         self._ensure_model()
         seed_torch(seed)
         pipeline = self._pipeline(language)
-        chunks: list[np.ndarray] = []
+        produced = False
         for result in pipeline(text, voice=voice or DEFAULT_VOICE, speed=speed):
             audio = getattr(result, "audio", None)
             if audio is not None:
-                chunks.append(to_numpy(audio))
-        if not chunks:
-            return np.zeros(SAMPLE_RATE, dtype=np.float32), SAMPLE_RATE
+                produced = True
+                yield to_numpy(audio), SAMPLE_RATE
+        if not produced:
+            yield np.zeros(SAMPLE_RATE, dtype=np.float32), SAMPLE_RATE
+
+    def synthesize_array(self, text: str, **kwargs) -> tuple[np.ndarray, int]:
+        chunks = [samples for samples, _ in self.synthesize_chunks(text, **kwargs)]
         return np.concatenate(chunks).astype(np.float32), SAMPLE_RATE
 
     def synthesize(self, text: str, **kwargs) -> SpeechResult:
@@ -85,3 +92,9 @@ class KokoroEngine:
         # and ignored — Kokoro uses preset voices.
         samples, sr = self.synthesize_array(text, **kwargs)
         return wav_result(samples, sr)
+
+    def synthesize_stream(self, text: str, **kwargs) -> SpeechStream:
+        return SpeechStream(
+            content_type="audio/wav",
+            chunks=wav_stream(self.synthesize_chunks(text, **kwargs)),
+        )

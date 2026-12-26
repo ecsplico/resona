@@ -105,7 +105,11 @@ export interface paths {
         put?: never;
         /**
          * Create Speech
-         * @description OpenAI-compatible synchronous text-to-speech (local or cloud engines).
+         * @description OpenAI-compatible text-to-speech (local or cloud engines).
+         *
+         *     Engines that can stream send the audio while it is synthesized (chunked
+         *     body); the others send it once it is complete. Errors before the first
+         *     audio byte are answered with the status codes below.
          */
         post: operations["audio_speech_create"];
         delete?: never;
@@ -1569,7 +1573,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The synthesized audio; the content type follows the engine and `response_format`. */
+            /** @description The synthesized audio; the content type follows the engine and `response_format`. Engines that can stream (ElevenLabs, local Piper and Kokoro) send it while it is synthesized, so the body may arrive chunked (`Transfer-Encoding: chunked`, no `Content-Length`). An engine error after the first chunk ends the body early. */
             200: {
                 headers: {
                     [name: string]: unknown;

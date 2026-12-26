@@ -1,9 +1,14 @@
 """Audio encoding helpers shared by the local TTS engines."""
 import io
+import struct
+from collections.abc import Iterable, Iterator
 
 import numpy as np
 
 from .types import SpeechResult
+
+# RIFF and data sizes of a WAV whose length is unknown while it is written.
+_STREAMING_SIZE = 0xFFFFFFFF
 
 
 def to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
@@ -16,6 +21,29 @@ def to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
     buf = io.BytesIO()
     sf.write(buf, samples, int(sample_rate), format="WAV", subtype="PCM_16")
     return buf.getvalue()
+
+
+def wav_stream(chunks: Iterable[tuple[np.ndarray, int]]) -> Iterator[bytes]:
+    """Encode ``(float waveform, sample_rate)`` chunks as one streaming mono WAV.
+
+    The 16-bit PCM header goes out with the first chunk, its sizes set to
+    ``0xFFFFFFFF`` (length unknown); every chunk is encoded as soon as the
+    engine yields it. Samples are clipped to [-1, 1].
+    """
+    header_sent = False
+    for samples, sample_rate in chunks:
+        clipped = np.clip(np.asarray(samples, dtype=np.float32).reshape(-1), -1.0, 1.0)
+        pcm = (clipped * 32767).astype("<i2").tobytes()
+        if not header_sent:
+            header_sent = True
+            rate = int(sample_rate)
+            pcm = struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF", _STREAMING_SIZE, b"WAVE",
+                b"fmt ", 16, 1, 1, rate, rate * 2, 2, 16,
+                b"data", _STREAMING_SIZE,
+            ) + pcm
+        yield pcm
 
 
 def to_numpy(audio) -> np.ndarray:

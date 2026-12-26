@@ -1,4 +1,5 @@
-"""Normalized result type shared by every local TTS engine."""
+"""Normalized result types shared by every local TTS engine."""
+from collections.abc import Iterator
 from typing import TypedDict
 
 
@@ -14,3 +15,16 @@ class SpeechResult(TypedDict):
     audio: bytes
     content_type: str
     sample_rate: int
+
+
+class SpeechStream(TypedDict):
+    """Return type of the optional ``synthesize_stream()``.
+
+    ``chunks`` yields the encoded audio as the engine produces it (a streaming
+    WAV, see :func:`resona_tts_local.audio.wav_stream`); synthesis starts with
+    the first ``next()``. Shape-compatible with
+    ``resona_cloud_tts.types.SpeechStream``.
+    """
+
+    content_type: str
+    chunks: Iterator[bytes]
