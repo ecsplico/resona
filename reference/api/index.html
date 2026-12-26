@@ -4260,7 +4260,9 @@ error after it ends the body early and is logged on the hub.</p>
 <p>Deepgram's live streaming protocol; the Deepgram SDKs work against it with the hub URL and
 <code>Authorization: Token &lt;org credential&gt;</code> (also <code>Bearer</code>, <code>X-API-Key</code>, <code>?token=</code>/<code>?api_key=</code>).
 <code>GET /v1/listen/engines</code> lists the engines the organization can stream; <code>turn_events: true</code> marks
-the ones that report turns (today the cloud engine <code>deepgram</code>; local engines <code>false</code>).</p>
+the ones that report turns: the cloud engine <code>deepgram</code>, and local engine-servers whose <code>/health</code>
+reports <code>live_turn_events</code> (Silero VAD installed, e.g. <code>faster-whisper</code> of this release); other
+local engines and older engine-servers <code>false</code>.</p>
 <table>
 <thead>
 <tr>
@@ -4295,7 +4297,7 @@ the ones that report turns (today the cloud engine <code>deepgram</code>; local 
 </tr>
 <tr>
 <td><code>endpointing</code>, <code>utterance_end_ms</code>, <code>vad_events</code>, <code>smart_format</code></td>
-<td>Turn detection: passed to the provider of an engine with <code>turn_events</code> (<code>endpointing</code> = <code>true</code>/<code>false</code> or milliseconds of silence, <code>utterance_end_ms</code> = milliseconds &gt; 0); there an invalid value closes the socket with an <code>Error</code> frame and <code>1003</code>. Local engines and other providers ignore them, whatever their value</td>
+<td>Turn detection on an engine with <code>turn_events</code> (<code>endpointing</code> = <code>true</code>/<code>false</code> or milliseconds of silence, <code>utterance_end_ms</code> = milliseconds &gt; 0): passed to the cloud provider, or (without <code>smart_format</code>) to the local engine-server's <code>/ws/live</code>; there an invalid value closes the socket with an <code>Error</code> frame and <code>1003</code>. Engines without <code>turn_events</code> ignore them, whatever their value</td>
 </tr>
 <tr>
 <td><code>profile</code>, <code>private</code></td>
@@ -4309,9 +4311,13 @@ the ones that report turns (today the cloud engine <code>deepgram</code>; local 
 </table>
 <p>Final <code>Results</code> carry <code>is_final: true</code> and <code>speech_final: true</code>, interim ones both <code>false</code>. On an
 engine with <code>turn_events</code> opened with <code>endpointing</code>, <code>utterance_end_ms</code> or <code>vad_events</code>,
-<code>speech_final</code> is the provider's (end of speech after <code>endpointing</code>; a final that ends the speech
-without words is sent with an empty transcript), and the provider's <code>SpeechStarted</code> (with
-<code>vad_events=true</code>) and <code>UtteranceEnd</code> (with <code>utterance_end_ms</code>) messages are forwarded unchanged:</p>
+<code>speech_final</code> is the engine's (end of speech after <code>endpointing</code>; a final that ends the speech
+without words is sent with an empty transcript), and <code>SpeechStarted</code> (with <code>vad_events=true</code>) and
+<code>UtteranceEnd</code> (with <code>utterance_end_ms</code>) messages arrive. A cloud provider's are forwarded
+unchanged. A local engine-server detects turns with Silero VAD on 32 ms frames: <code>endpointing</code>
+defaults to 300 ms (Deepgram's 10 ms would split sentences at every short dip), <code>timestamp</code> is where speech began and <code>last_word_end</code> where it
+ended (the VAD's end of speech, not a word timestamp), both in seconds since the stream started;
+<code>Finalize</code> still answers with <code>from_finalize: true</code> and leaves the turn state alone:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;SpeechStarted&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;timestamp&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.24</span><span class="p">}</span>
 <a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="p">{</span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;UtteranceEnd&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;channel&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;last_word_end&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.08</span><span class="p">}</span>
 </code></pre></div>

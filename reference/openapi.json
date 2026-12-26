@@ -804,7 +804,7 @@
             "type": "boolean"
           },
           "turn_events": {
-            "description": "A stream on this engine opened with `endpointing`, `utterance_end_ms` or `vad_events` reports turns: the provider's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages",
+            "description": "A stream on this engine opened with `endpointing`, `utterance_end_ms` or `vad_events` reports turns: the engine's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages (cloud provider, or a local engine-server's Silero VAD)",
             "title": "Turn Events",
             "type": "boolean"
           }
@@ -2097,7 +2097,7 @@
   },
   "info": {
     "title": "resona-api",
-    "version": "0.2.9"
+    "version": "0.2.10"
   },
   "openapi": "3.1.0",
   "paths": {
