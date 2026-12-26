@@ -307,6 +307,7 @@ Step 3 ends with `backup finished`; step 4 prints `restore complete` and `creden
 
 - **Where the voices live.** The image build downloads the voices listed in `packages/api/docker/piper-voices.json` into `/opt/piper-voices` (`PIPER_VOICES_DIR`): one pinned revision of [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) and a SHA-256 per file, checked at build time. The image ships `de_DE-thorsten-medium`. `PIPER_DOWNLOAD_VOICES=false` is set in the image: the container filesystem is read-only, so a missing voice is not fetched but answered with `503` naming the voice.
 - **Voice per request.** `voice` takes a Piper voice id (`de_DE-thorsten-medium`). Without `voice`, `language` picks the per-language default (`de` → `de_DE-thorsten-medium`, `en` → `en_US-lessac-medium`, …); those voices must be installed too.
+- **Licence.** piper-tts is GPL-3.0-or-later, so the hub image carries the label `Apache-2.0 AND GPL-3.0-or-later` (`org.opencontainers.image.licenses`); Resona's own code stays Apache-2.0.
 - **Resources.** Piper loads a voice on first use (about 65 MB per medium voice, kept in memory) and synthesizes faster than real time on one CPU core. No limits are set on the hub service for it.
 
 ### Add a voice
