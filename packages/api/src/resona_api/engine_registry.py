@@ -115,29 +115,40 @@ def _cloud_engines() -> list[EngineInfo]:
 
 
 def _local_tts_engines() -> list[EngineInfo]:
-    """In-process local TTS engines (Kokoro, Chatterbox, Qwen…).
+    """In-process local TTS engines (Piper, Kokoro, Chatterbox, Qwen…).
 
-    Registered (and reported available) whenever ``resona-tts-local`` is
-    installed; the engine's heavy model library is loaded lazily on first use,
-    so an uninstalled native extra surfaces as a clear error at synthesis time
-    rather than hiding the engine from the catalogue.
+    Every engine ``resona-tts-local`` registers is listed; ``available`` only
+    when its native library is installed (the hub image ships Piper only), so a
+    default private request picks an installed engine and an explicit request
+    for a missing one is ``EngineUnavailableError`` (503), not a load failure.
     """
     try:
-        from resona_tts_local.registry import ENGINE_INFO, installed_engines
+        from resona_tts_local.registry import ENGINE_INFO, ENGINES, installed_engines
     except ImportError:
         return []
+    installed = set(installed_engines())
     out: list[EngineInfo] = []
-    for name in installed_engines():
+    for name in sorted(ENGINES, key=lambda n: (n not in installed, n)):
         info = ENGINE_INFO.get(name, {})
         out.append(EngineInfo(
             name=name,
             kind="local-tts",
             capabilities=["tts"],
             private=True,
-            available=True,
+            available=name in installed,
             models=[info.get("display_name", name)],
         ))
     return out
+
+
+def _local_tts_args(voice: str | None, language: str | None, speed: float | None) -> dict:
+    """Engine keyword arguments; unset ones keep the engine's defaults (Piper: German)."""
+    args: dict = {"voice": voice}
+    if language:
+        args["language"] = language
+    if speed is not None:
+        args["speed"] = speed
+    return args
 
 
 def speech_catalogue() -> list[EngineInfo]:
@@ -287,14 +298,15 @@ def run_tts(
     speed: float | None = None,
     language: str | None = None,
 ) -> dict:
-    """Dispatch a TTS request to a local or cloud engine; return a SpeechResult."""
+    """Dispatch a TTS request to a local or cloud engine; return a SpeechResult.
+
+    Local engines encode ``response_format`` wav, mp3 or flac and answer any
+    other format as WAV (the content type says which).
+    """
     if info.kind == "local-tts":
-        from resona_tts_local.registry import get_engine
-        result = get_engine(info.name).synthesize(
-            text,
-            voice=voice,
-            language=language or "en",
-        )
+        from resona_tts_local.registry import synthesize
+        result = synthesize(info.name, text, response_format=response_format,
+                            **_local_tts_args(voice, language, speed))
         # SpeechResult is shape-compatible (audio + content_type); drop the
         # local-only sample_rate so the response matches the cloud path.
         return {"audio": result["audio"], "content_type": result["content_type"]}
@@ -331,11 +343,9 @@ def stream_tts(
     first ``next(chunks)``, so engine and provider errors raise there.
     """
     if info.kind == "local-tts":
-        from resona_tts_local.registry import get_engine
-        stream = getattr(get_engine(info.name), "synthesize_stream", None)
-        if stream is None:
-            return None
-        return stream(text, voice=voice, language=language or "en")
+        from resona_tts_local.registry import synthesize_stream
+        return synthesize_stream(info.name, text, response_format=response_format,
+                                 **_local_tts_args(voice, language, speed))
 
     from resona_cloud_tts.errors import MissingAPIKeyError
     from resona_cloud_tts.registry import get_provider, supports_streaming

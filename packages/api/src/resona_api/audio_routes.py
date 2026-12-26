@@ -45,8 +45,14 @@ _DEFAULT_MODEL_ALIASES = frozenset({"", "whisper-1"})
 _TERMINAL = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 
-def _http_error(exc: Exception) -> HTTPException:
-    """Map a registry or provider error to an HTTPException."""
+def _http_error(exc: Exception, engine: str | None = None) -> HTTPException:
+    """Map a registry or provider error to an HTTPException (``engine``: the
+    resolved engine, named in a local engine's load failure)."""
+    from resona_tts_local.errors import EngineUnavailableError as LocalEngineUnavailable
+
+    if isinstance(exc, LocalEngineUnavailable):
+        return HTTPException(status_code=503,
+                             detail=f"local TTS engine '{engine}' is not available: {exc}")
     if isinstance(exc, (reg.EngineNotFoundError, reg.CapabilityError,
                         reg.PrivacyViolationError)):
         return HTTPException(status_code=400, detail=str(exc))
@@ -80,8 +86,9 @@ def _org_engines(session: Session, organization_id: str, languages: list[str] | 
     both hub-approved for and reported as tested (prepared). Cloud ASR candidates
     appear only when org settings enable cloud processing and approve their
     endpoint, and only on non-private workers. ``available`` means such a worker
-    is online now. Synchronous TTS engines of ``/v1/audio/speech`` follow the
-    same cloud rule. Nothing is probed over the network.
+    is online now. Synchronous TTS engines of ``/v1/audio/speech``: the local
+    engines installed in the hub (always private) and, under the same cloud rule,
+    cloud providers. Nothing is probed over the network.
 
     Audio candidates the organization has measured for ``languages`` (default: the
     settings ``language``) carry a ``recommendation`` (``recommendations.py``).
@@ -156,7 +163,7 @@ def _org_engines(session: Session, organization_id: str, languages: list[str] | 
             "candidates": [],
         }
         for e in reg.speech_catalogue()
-        if e.kind == "local" or settings.cloud_enabled
+        if (e.kind != "local-tts" or e.available) and (e.private or settings.cloud_enabled)
     ]
     default_profile = settings.execution_profiles.get(settings.default_execution_profile)
     default = next(
@@ -491,7 +498,7 @@ def create_speech(
         else:
             first = _first_chunk(stream["chunks"])
     except Exception as exc:
-        raise _http_error(exc)
+        raise _http_error(exc, info.name)
     if stream is None:
         return StreamingResponse(
             iter([result["audio"]]), media_type=result["content_type"]

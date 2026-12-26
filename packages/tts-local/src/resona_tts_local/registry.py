@@ -5,10 +5,14 @@ is a stateful object (it caches a loaded model), so the registry memoizes one
 instance per engine name.
 """
 import importlib
+import importlib.util
+import sys
 from threading import Lock
 
+from .audio import STREAM_FORMATS, content_type, encoded_stream, output_format, transcode
 from .errors import EngineUnavailableError, UnknownEngineError
 from .protocol import LocalTTSEngine
+from .types import SpeechResult, SpeechStream
 
 # engine name -> (module, class)
 _CLASSES: dict[str, tuple[str, str]] = {
@@ -27,6 +31,23 @@ _CLASSES: dict[str, tuple[str, str]] = {
 }
 
 ENGINES: set[str] = set(_CLASSES)
+
+
+def _qwen_library() -> str:
+    from .engines.qwen import _is_apple_silicon
+
+    return "mlx_audio" if _is_apple_silicon() else "qwen_tts"
+
+
+# engine name -> the native library its model loads from (see each engine's lazy_import)
+_LIBRARIES = {
+    "kokoro": lambda: "kokoro",
+    "chatterbox": lambda: "chatterbox",
+    "chatterbox-turbo": lambda: "chatterbox",
+    "qwen": _qwen_library,
+    "qwen-custom-voice": lambda: "qwen_tts",
+    "piper": lambda: "piper",
+}
 
 # Human-facing capability metadata (languages, cloning support, preset voices).
 ENGINE_INFO: dict[str, dict] = {
@@ -99,9 +120,16 @@ _instances: dict[str, LocalTTSEngine] = {}
 _lock = Lock()
 
 
+def _present(module: str) -> bool:
+    """Whether ``module`` can be imported, without importing it (no torch load)."""
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    return importlib.util.find_spec(module) is not None
+
+
 def installed_engines() -> list[str]:
-    """All registered engine names (registration is independent of native deps)."""
-    return sorted(ENGINES)
+    """Registered engines whose native library is installed (see :data:`ENGINES` for all)."""
+    return sorted(name for name in ENGINES if _present(_LIBRARIES[name]()))
 
 
 def recommended_engine() -> str:
@@ -126,7 +154,7 @@ def get_engine(name: str) -> LocalTTSEngine:
     """
     if name not in _CLASSES:
         raise UnknownEngineError(
-            f"Unknown local TTS engine '{name}'. Known: {installed_engines()}"
+            f"Unknown local TTS engine '{name}'. Known: {sorted(ENGINES)}"
         )
     if name not in _instances:
         with _lock:
@@ -138,6 +166,30 @@ def get_engine(name: str) -> LocalTTSEngine:
                     raise EngineUnavailableError(str(exc)) from exc
                 _instances[name] = cls()
     return _instances[name]
+
+
+def synthesize(name: str, text: str, *, response_format: str | None = "wav", **kwargs) -> SpeechResult:
+    """Synthesize with engine ``name`` and encode the audio as ``response_format``
+    (wav, mp3 or flac; any other format is answered as WAV)."""
+    return transcode(get_engine(name).synthesize(text, **kwargs), response_format)
+
+
+def synthesize_stream(name: str, text: str, *, response_format: str | None = "wav",
+                      **kwargs) -> SpeechStream | None:
+    """Stream engine ``name``'s audio as ``response_format``, or None when the engine
+    cannot stream or the format cannot be streamed (then use :func:`synthesize`).
+
+    Synthesis starts with the first ``next(chunks)``, so engine errors raise there.
+    """
+    engine = get_engine(name)
+    fmt = output_format(response_format)
+    if fmt == "wav":
+        stream = getattr(engine, "synthesize_stream", None)
+        return None if stream is None else stream(text, **kwargs)
+    chunks = getattr(engine, "synthesize_chunks", None)
+    if chunks is None or fmt not in STREAM_FORMATS:
+        return None
+    return SpeechStream(content_type=content_type(fmt), chunks=encoded_stream(chunks(text, **kwargs), fmt))
 
 
 def reset() -> None:

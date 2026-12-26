@@ -71,3 +71,25 @@ def test_missing_native_lib_raises_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "piper", None)
     with pytest.raises(EngineUnavailableError):
         registry.get_engine("piper").synthesize("hi")
+
+
+def test_downloads_off_reports_a_missing_voice_without_fetching_or_creating_dirs(
+    fake_piper, monkeypatch, tmp_path,
+):
+    voices = tmp_path / "baked"  # does not exist: a read-only image must not need mkdir
+    monkeypatch.setenv("PIPER_VOICES_DIR", str(voices))
+    monkeypatch.setenv("PIPER_DOWNLOAD_VOICES", "false")
+    with pytest.raises(EngineUnavailableError) as exc:
+        registry.get_engine("piper").synthesize("x", language="fr")
+    assert "fr_FR-siwis-medium" in str(exc.value)
+    assert "PIPER_DOWNLOAD_VOICES" in str(exc.value)
+    assert fake_piper["downloaded"] == []
+    assert not voices.exists()
+
+
+def test_downloads_off_uses_a_present_voice(fake_piper, monkeypatch):
+    (fake_piper["dir"] / "de_DE-thorsten-medium.onnx").write_bytes(b"onnx")
+    monkeypatch.setenv("PIPER_DOWNLOAD_VOICES", "false")
+    result = registry.get_engine("piper").synthesize("hallo", language="de")
+    assert result["audio"][:4] == b"RIFF"
+    assert fake_piper["downloaded"] == []

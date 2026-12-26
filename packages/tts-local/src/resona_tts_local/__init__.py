@@ -17,6 +17,8 @@ from .registry import (
     installed_engines,
     recommended_engine,
     recommended_offline_engine,
+    synthesize,
+    synthesize_stream,
 )
 from .types import SpeechResult, SpeechStream
 
@@ -32,4 +34,6 @@ __all__ = [
     "installed_engines",
     "recommended_engine",
     "recommended_offline_engine",
+    "synthesize",
+    "synthesize_stream",
 ]

@@ -5,8 +5,10 @@ neural voices on the CPU via onnxruntime, cross-platform. This makes it the
 out-of-the-box offline fallback for ``resona speech`` (the default ``resona-cli``
 install is deliberately torch-free).
 
-Preset voices only (no cloning / instruct). Voices are downloaded on first use
-into ``PIPER_VOICES_DIR`` (or ``<model_cache_dir()>/piper``).
+Preset voices only (no cloning / instruct). Voices are read from
+``PIPER_VOICES_DIR`` (or ``<model_cache_dir()>/piper``); a missing voice is
+downloaded there on first use unless ``PIPER_DOWNLOAD_VOICES=false`` (the hub
+image, whose voices are baked in and whose filesystem is read-only).
 """
 import logging
 from collections.abc import Iterator
@@ -42,11 +44,9 @@ LANG_DEFAULT_VOICE = {
 
 
 def _voices_dir() -> Path:
-    """Directory holding downloaded ``<voice>.onnx`` files (created if absent)."""
+    """Directory holding the ``<voice>.onnx`` files."""
     custom = config("PIPER_VOICES_DIR", default="")
-    base = Path(custom).expanduser() if custom else Path(model_cache_dir()) / "piper"
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    return Path(custom).expanduser() if custom else Path(model_cache_dir()) / "piper"
 
 
 def _resolve_voice(voice: str | None, language: str) -> str:
@@ -77,10 +77,16 @@ class PiperEngine:
         onnx_path = voices_dir / f"{voice_id}.onnx"
 
         if not onnx_path.exists():
+            if not config("PIPER_DOWNLOAD_VOICES", default=True, cast=bool):
+                raise EngineUnavailableError(
+                    f"Piper voice '{voice_id}' is not installed in {voices_dir} and "
+                    "downloads are off (PIPER_DOWNLOAD_VOICES=false)"
+                )
             try:
                 from piper.download_voices import download_voice
 
                 log.info("Downloading Piper voice %s -> %s", voice_id, voices_dir)
+                voices_dir.mkdir(parents=True, exist_ok=True)
                 download_voice(voice_id, voices_dir)
             except Exception as exc:  # noqa: BLE001 — offline / unknown voice
                 raise EngineUnavailableError(

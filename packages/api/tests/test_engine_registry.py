@@ -157,36 +157,64 @@ def test_run_tts_cloud_dispatches_to_provider(monkeypatch):
     assert result["audio"] == b"sound"
 
 
-def test_catalogue_includes_local_tts_engines(monkeypatch):
+def test_catalogue_marks_only_installed_local_tts_engines_available(monkeypatch):
     monkeypatch.setenv("RESONA_ENGINE_URLS", "http://x:7001")
+    monkeypatch.setattr("resona_tts_local.registry.installed_engines", lambda: ["piper"])
     import respx
     import httpx
     with respx.mock:
         respx.get("http://x:7001/health").mock(side_effect=httpx.ConnectError("x"))
         by_name = {e.name: e for e in reg.build_catalogue()}
-    kokoro = by_name["kokoro"]
-    assert kokoro.kind == "local-tts"
-    assert kokoro.capabilities == ["tts"]
-    assert kokoro.private is True
-    assert kokoro.available is True
+    piper = by_name["piper"]
+    assert piper.kind == "local-tts"
+    assert piper.capabilities == ["tts"]
+    assert piper.private is True
+    assert piper.available is True
+    # Registered but not installed: known (so a request for it is 503), not available.
+    assert by_name["chatterbox"].available is False
 
 
-def test_run_tts_local_dispatches_to_engine(monkeypatch):
+def test_private_tts_default_is_piper_when_no_other_local_engine_is_installed(monkeypatch):
+    monkeypatch.setattr("resona_tts_local.registry.installed_engines", lambda: ["piper"])
+    info = reg.resolve(None, "tts", private=True, catalogue=reg.speech_catalogue())
+    assert (info.name, info.kind) == ("piper", "local-tts")
+
+
+def test_run_tts_local_dispatches_to_engine_and_encodes_the_format(monkeypatch):
+    import io
+
+    import numpy as np
+    import soundfile as sf
+    from resona_tts_local.audio import wav_result
+
     captured = {}
 
     class FakeEngine:
-        def synthesize(self, text, *, voice=None, language="en"):
-            captured.update(text=text, voice=voice, language=language)
-            return {"audio": b"RIFFwav", "content_type": "audio/wav",
-                    "sample_rate": 24000}
+        def synthesize(self, text, *, voice=None, language="en", speed=None):
+            captured.update(text=text, voice=voice, language=language, speed=speed)
+            return wav_result(np.zeros(2400, dtype=np.float32), 24000)
 
     monkeypatch.setattr(
         "resona_tts_local.registry.get_engine", lambda name: FakeEngine()
     )
     info = reg.EngineInfo("kokoro", "local-tts", ["tts"], True, True, ["Kokoro"])
-    result = reg.run_tts(info, "hallo", voice="af_heart", language="de")
-    assert result == {"audio": b"RIFFwav", "content_type": "audio/wav"}
-    assert captured == {"text": "hallo", "voice": "af_heart", "language": "de"}
+    result = reg.run_tts(info, "hallo", voice="af_heart", language="de", response_format="mp3", speed=1.5)
+    assert set(result) == {"audio", "content_type"}
+    assert result["content_type"] == "audio/mpeg"
+    assert sf.read(io.BytesIO(result["audio"]))[1] == 24000
+    assert captured == {"text": "hallo", "voice": "af_heart", "language": "de", "speed": 1.5}
+
+    # No language: the engine's own default applies (piper: German), not "en".
+    captured.clear()
+
+    class NoLanguage:
+        def synthesize(self, text, **kwargs):
+            captured.update(kwargs)
+            return wav_result(np.zeros(10, dtype=np.float32), 24000)
+
+    monkeypatch.setattr("resona_tts_local.registry.get_engine", lambda name: NoLanguage())
+    reg.run_tts(info, "hallo", response_format="wav")
+    assert "language" not in captured
 
 
 def test_stream_tts_cloud_streams_through_provider(monkeypatch):
@@ -227,7 +255,7 @@ def test_stream_tts_local_uses_engine_stream(monkeypatch):
 
     monkeypatch.setattr("resona_tts_local.registry.get_engine", lambda name: StreamingEngine())
     info = reg.EngineInfo("kokoro", "local-tts", ["tts"], True, True, ["Kokoro"])
-    stream = reg.stream_tts(info, "hallo", voice="af_heart", language="de")
+    stream = reg.stream_tts(info, "hallo", voice="af_heart", language="de", response_format="wav")
     assert list(stream["chunks"]) == [b"RIFF"]
     assert captured == {"text": "hallo", "voice": "af_heart", "language": "de"}
 

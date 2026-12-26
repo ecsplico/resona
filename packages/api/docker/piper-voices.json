@@ -1,0 +1,9 @@
+{
+  "revision": "6992629d6fdfcf57cbf19cae34e747a532a390f6",
+  "voices": {
+    "de_DE-thorsten-medium": {
+      "onnx_sha256": "fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f",
+      "json_sha256": "e5bb7410dcbbcc0be6f4544f6bc66612b315ab5cb3099ec44bb46d860bc7cca9"
+    }
+  }
+}

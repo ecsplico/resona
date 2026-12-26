@@ -4,7 +4,17 @@ import struct
 import numpy as np
 import soundfile as sf
 
-from resona_tts_local.audio import to_numpy, to_wav_bytes, wav_result, wav_stream
+from resona_tts_local.audio import (
+    STREAM_FORMATS,
+    content_type,
+    encode,
+    encoded_stream,
+    to_numpy,
+    to_wav_bytes,
+    transcode,
+    wav_result,
+    wav_stream,
+)
 
 
 def test_wav_bytes_roundtrip():
@@ -76,3 +86,58 @@ def test_to_numpy_detaches_tensor_like():
 
     out = to_numpy(_Tensorish())
     assert list(out) == [1.0, 2.0]
+
+
+def _tone(seconds: float, sample_rate: int = 22050) -> np.ndarray:
+    t = np.arange(int(seconds * sample_rate), dtype=np.float32) / sample_rate
+    return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+
+
+def test_encode_mp3_decodes_to_the_same_audio_length():
+    result = encode(_tone(1.0), 22050, "mp3")
+    assert result["content_type"] == "audio/mpeg"
+    assert result["sample_rate"] == 22050
+    decoded, sr = sf.read(io.BytesIO(result["audio"]))
+    assert sr == 22050
+    assert len(decoded) == 22050
+
+
+def test_encode_falls_back_to_wav_for_formats_it_cannot_write():
+    for fmt in ("wav", "opus", "aac", "pcm"):
+        result = encode(_tone(0.1), 22050, fmt)
+        assert result["content_type"] == "audio/wav"
+        assert result["audio"][:4] == b"RIFF"
+
+
+def test_transcode_turns_an_engine_wav_into_mp3():
+    wav = wav_result(_tone(0.5), 22050)
+    mp3 = transcode(wav, "mp3")
+    assert mp3["content_type"] == "audio/mpeg"
+    assert len(sf.read(io.BytesIO(mp3["audio"]))[0]) == len(_tone(0.5))
+    assert transcode(wav, "wav") is wav
+
+
+def test_mp3_stream_sends_audio_per_chunk_and_decodes_whole():
+    produced = []
+
+    def chunks():
+        for n in range(3):
+            produced.append(n)
+            yield _tone(1.0), 22050
+
+    stream = encoded_stream(chunks(), "mp3")
+    first = next(stream)
+    assert first  # encoded audio of the first chunk ...
+    assert produced == [0]  # ... before the engine synthesized the next one
+    body = first + b"".join(stream)
+    decoded, sr = sf.read(io.BytesIO(body))
+    assert sr == 22050
+    # Encoder delay and padding stay in a stream (no seek back to a LAME tag).
+    assert 3 * 22050 <= len(decoded) <= 3 * 22050 + 4096
+
+
+def test_stream_formats_and_content_types():
+    assert {fmt for fmt in ("wav", "mp3", "flac", "opus") if fmt in STREAM_FORMATS} == {"wav", "mp3"}
+    assert content_type("mp3") == "audio/mpeg"
+    assert content_type("flac") == "audio/flac"
+    assert content_type("opus") == "audio/wav"

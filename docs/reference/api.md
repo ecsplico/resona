@@ -388,7 +388,7 @@ There are no admin routes for job results, cancel or delete: org admins cancel a
 GET /v1/engines
 ```
 
-Returns the engines the caller's organization can use. Nothing is probed over the network. An audio/document engine appears when a candidate tuple of one of the organization's execution profiles is both approved for and reported as tested (prepared) by at least one approved, unrevoked worker of the organization. Cloud ASR candidates (deepgram, openai, elevenlabs) appear only when the organization has `cloud_enabled=true` and an approved `cloud-asr:<provider>` endpoint, and only through a non-private worker. Synchronous TTS engines of `POST /v1/audio/speech` follow the same cloud rule.
+Returns the engines the caller's organization can use. Nothing is probed over the network. An audio/document engine appears when a candidate tuple of one of the organization's execution profiles is both approved for and reported as tested (prepared) by at least one approved, unrevoked worker of the organization. Cloud ASR candidates (deepgram, openai, elevenlabs) appear only when the organization has `cloud_enabled=true` and an approved `cloud-asr:<provider>` endpoint, and only through a non-private worker. Synchronous TTS engines of `POST /v1/audio/speech`: the local engines installed in the hub (Piper in the hub image; always private, listed without `cloud_enabled`) and the cloud providers, under the same cloud rule.
 
 Response:
 
@@ -525,24 +525,36 @@ POST /v1/audio/speech
 Content-Type: application/json
 ```
 
-OpenAI-compatible text-to-speech. Only cloud engines support TTS; requesting a local-only engine returns `400`.
+OpenAI-compatible text-to-speech with a local engine on the hub (Piper in the hub image) or a cloud
+provider. `private: true` (the default) admits local engines only; a request without `engine` then
+uses an installed one. Cloud providers need `private: false` and the organization's `cloud_enabled`
+(else `403 policy_denied`).
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `input` | string | yes | Text to synthesise |
 | `model` | string | no | Provider model override |
-| `voice` | string | no | Voice identifier |
-| `response_format` | string | no | `"mp3"` (default), `"opus"`, `"aac"`, `"flac"`, `"wav"` |
-| `speed` | float | no | Playback speed multiplier (provider-dependent) |
-| `engine` | string | no | Engine name (`"openai"`, `"elevenlabs"`, `"deepgram"`) |
-| `private` | bool | no | Always `false` for TTS (cloud only) |
+| `response_format` | string | no | `"mp3"` (default), `"opus"`, `"aac"`, `"flac"`, `"wav"`. Local engines write `mp3`, `wav` and `flac` and answer any other format as WAV (`Content-Type: audio/wav`) |
+| `speed` | float | no | Playback speed multiplier (engine-dependent) |
+| `engine` | string | no | Engine name (`"piper"`, `"openai"`, `"elevenlabs"`, `"deepgram"`, …); default: an installed private engine |
+| `voice` | string | no | Voice identifier (Piper: a voice id such as `de_DE-thorsten-medium`) |
+| `language` | string | no | Language hint; local engines pick their voice by it (Piper without it: German) |
+| `private` | bool | no | `true` (default): local engines only; `false` also allows cloud providers |
 
 Returns raw audio bytes with the appropriate `Content-Type` header. Engines that can stream
 (ElevenLabs, the local engines Piper and Kokoro) send the audio while it is synthesized, so the
 body may arrive chunked (`Transfer-Encoding: chunked`, no `Content-Length`); a local engine
-streams a WAV whose header sizes are `0xFFFFFFFF` (length unknown). Other engines send the
-complete audio. An error before the first audio byte is a normal error response; an engine
-error after it ends the body early and is logged on the hub.
+streams `wav` with header sizes `0xFFFFFFFF` (length unknown) or `mp3` per sentence; `flac` is sent
+complete. Other engines send the complete audio. An error before the first audio byte is a normal
+error response; an engine error after it ends the body early and is logged on the hub.
+
+| Status | When |
+|--------|------|
+| `400` | Unknown engine, an engine without TTS, or a cloud engine under `private: true` named explicitly |
+| `403` | `policy_denied`: a cloud engine without `cloud_enabled` |
+| `409` | No engine available for the request (e.g. `private: true` and no local engine installed) |
+| `502` | The cloud provider answered with an error |
+| `503` | The engine is not available: a local engine that is not installed on the hub, a Piper voice that is not installed, or a cloud provider without its API key |
 
 ---
 
