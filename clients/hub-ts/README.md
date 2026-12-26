@@ -26,7 +26,7 @@ try {
 ## What is in it
 
 - `createHubClient({baseUrl, token, fetch?})`: `api` (typed `openapi-fetch` client), `upload`, `submitJob`, `getJob`, `waitForJob`, `resultMarkdown`. `submitJob` generates the `Idempotency-Key` once and reuses it when it retries after a transport error or a 502–504, like the Python `ResonaClient`. Errors are `HubError{status, code, message}` from the hub's `{error, message}` body.
-- `listen`: types and `openListen` / `listenUrl` for the Deepgram-style `WS /v1/listen` (binary `linear16` frames, `FINALIZE` / `session.finalize()` (flush, the stream stays open; its final `Results` has `from_finalize: true`), `CLOSE_STREAM`; `Results`, `Metadata`, `Error`, and on engines with `turn_events` the turn events `SpeechStarted` and `UtteranceEnd`: Deepgram's own, or Silero VAD turns from a local engine-server reporting `live_turn_events`, where `endpointing` defaults to 10 ms and `last_word_end` is the VAD's end of speech).
+- `listen`: types and `openListen` / `listenUrl` for the Deepgram-style `WS /v1/listen` (binary `linear16` frames, `FINALIZE` / `session.finalize()` (flush, the stream stays open; its final `Results` has `from_finalize: true`), `CLOSE_STREAM`; `Results`, `Metadata`, `Error`, and on engines with `turn_events` the turn events `SpeechStarted` and `UtteranceEnd`: Deepgram's own, or Silero VAD turns from a local engine-server reporting `live_turn_events`, where `endpointing` defaults to 300 ms and `last_word_end` is the VAD's end of speech).
 - `verifyWebhook(headers, body, secret)`: Standard Webhooks verification of job webhooks with WebCrypto, returning the `JobEvent`.
 
 ## Development

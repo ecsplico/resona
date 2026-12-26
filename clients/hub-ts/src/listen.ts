@@ -9,7 +9,7 @@
  * closing `Metadata`; on an engine with `turn_events` (`/v1/listen/engines`) also `SpeechStarted`
  * (with `vad_events`) and `UtteranceEnd` (with `utterance_end_ms`). A cloud engine reports its
  * provider's turns; a local engine-server detects them with Silero VAD (`endpointing` default
- * 10 ms, times are the VAD's start and end of speech).
+ * 300 ms, times are the VAD's start and end of speech).
  */
 
 /** Query parameters of `/v1/listen`. */

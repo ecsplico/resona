@@ -575,7 +575,7 @@ engine with `turn_events` opened with `endpointing`, `utterance_end_ms` or `vad_
 without words is sent with an empty transcript), and `SpeechStarted` (with `vad_events=true`) and
 `UtteranceEnd` (with `utterance_end_ms`) messages arrive. A cloud provider's are forwarded
 unchanged. A local engine-server detects turns with Silero VAD on 32 ms frames: `endpointing`
-defaults to 10 ms as at Deepgram, `timestamp` is where speech began and `last_word_end` where it
+defaults to 300 ms (Deepgram's 10 ms would split sentences at every short dip), `timestamp` is where speech began and `last_word_end` where it
 ended (the VAD's end of speech, not a word timestamp), both in seconds since the stream started;
 `Finalize` still answers with `from_finalize: true` and leaves the turn state alone:
 

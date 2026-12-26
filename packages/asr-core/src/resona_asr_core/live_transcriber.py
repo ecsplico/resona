@@ -111,6 +111,17 @@ class LiveTranscriber:
                 self._audio_event.set()
                 self._audio_event_sync.set()
 
+    def keep_recent(self, seconds: float) -> None:
+        """Drop all but the last ``seconds`` of the buffer: a pre-roll while nobody speaks
+        (turn detection), so silence neither piles up to the buffer cap nor gets decoded."""
+        keep = int(seconds * SAMPLE_RATE)
+        with self._lock:
+            if len(self.buffer) > keep:
+                self.buffer = self.buffer[len(self.buffer) - keep:]
+                self._last_processed_buffer_end = min(
+                    self._last_processed_buffer_end, len(self.buffer) / SAMPLE_RATE,
+                )
+
     def buffer_duration(self) -> float:
         """Current buffer duration in seconds."""
         return len(self.buffer) / SAMPLE_RATE

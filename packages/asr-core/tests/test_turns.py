@@ -54,10 +54,24 @@ def test_without_vad_events_no_speech_started():
     assert [type(e) for _, e in events] == [TurnEnd]
 
 
-def test_endpointing_off_keeps_utterance_end_and_reopens_turns_after_it():
+def test_endpointing_off_closes_turns_without_speech_final_at_utterance_end():
     options = TurnOptions(endpointing_ms=None, utterance_end_ms=1200, vad_events=True)
     events = run(TurnDetector(options, loud_vad), conversation(), 4096)
-    assert [e for _, e in events] == [SpeechStarted(0.0), UtteranceEnd(1.6), SpeechStarted(3.2)]
+    assert [e for _, e in events] == [
+        SpeechStarted(0.0), TurnEnd(2.816, speech_final=False), UtteranceEnd(1.6), SpeechStarted(3.2),
+    ]
+
+
+def test_default_endpointing_survives_a_dip_between_words():
+    audio = np.concatenate([
+        frames(20, speech=True), frames(2, speech=False), frames(20, speech=True),
+        frames(10, speech=False),
+    ])
+    detector = TurnDetector(TurnOptions(vad_events=True), loud_vad)
+    events = [e for _, e in run(detector, audio, 4096)]
+    # 64 ms of silence stay inside the turn; 300 ms (10 frames) end it.
+    assert events == [SpeechStarted(0.0), TurnEnd(1.664)]
+    assert not detector.turn_open
 
 
 def test_short_pause_inside_a_turn_ends_nothing():

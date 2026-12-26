@@ -162,15 +162,16 @@ The `confirmed` field in `"partial"` messages grows monotonically — once text 
 
 #### Turn detection
 
-Query params `endpointing` (`true`, `false` or milliseconds of silence ≥ 0; default and `true`: 10 ms, as Deepgram), `utterance_end_ms` (milliseconds > 0) and `vad_events` (`true`/`false`) switch on turn mode; any one of them is enough. Silero VAD reads every 32 ms frame of the audio (speech from probability 0.5, continuing down to 0.35). Times are seconds since the session started.
+Query params `endpointing` (`true`, `false` or milliseconds of silence ≥ 0; default and `true`: 300 ms; Deepgram's 10 ms would end a turn at every 32 ms dip between words and split sentences), `utterance_end_ms` (milliseconds > 0) and `vad_events` (`true`/`false`) switch on turn mode; any one of them is enough. Silero VAD reads every 32 ms frame of the audio (speech from probability 0.5, continuing down to 0.35). Times are seconds since the session started.
 
 - `speech_started` when speech begins and no turn is open (`vad_events=true`).
-- Once the silence after the last speech reaches `endpointing`, the audio up to that point is flushed into one `final` with `speech_final: true`, sent also when `delta` is empty, and a new segment starts. With `endpointing=false` turns end silently.
-- `utterance_end` once that silence reaches `utterance_end_ms`. When no turn end flushed the words before it (`endpointing=false`, or longer than `utterance_end_ms`), the audio up to it is flushed first into a `final` with `speech_final: false`.
-- Every other `partial` and `final` carries `speech_final: false`; the `final` of `stop` has `speech_final: true` when it holds words.
+- Once the silence after the last speech reaches `endpointing`, the audio up to that point is flushed into one `final` with `speech_final: true`, sent also when `delta` is empty, and a new segment starts. With `endpointing=false` the turn still closes once the silence reaches `utterance_end_ms` (else 300 ms): its audio is flushed the same way, into a `final` with `speech_final: false`.
+- `utterance_end` once that silence reaches `utterance_end_ms`. When `endpointing` is longer than `utterance_end_ms`, the audio up to it is flushed first into a `final` with `speech_final: false`.
+- Every other `partial` and `final` carries `speech_final: false`. `stop` ends an open turn with a `final` with `speech_final: true`, also when `delta` is empty; with no turn open it sends a `final` only for new words.
+- While no turn is open, the engine keeps only the last second of audio (the start of the next turn) and decodes nothing.
 - `finalize` works as without turn params and leaves the turn state alone.
 
-An invalid value, or turn params on an engine-server without Silero (`live_turn_events: false`), answers `error` and closes with `1003`. Without turn params the messages are exactly those above.
+An invalid value, or turn params on an engine-server without Silero (`live_turn_events: false`), answers `error` and closes with `1003`; when Silero fails to load, the engine-server answers `error` and closes with `1011`. Without turn params the messages are exactly those above.
 
 ```json
 {"type": "speech_started", "timestamp": 0.0}

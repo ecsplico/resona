@@ -6,7 +6,9 @@ where turns start and end, in stream seconds:
 
 - :class:`SpeechStarted` when speech begins and no turn is open (with ``vad_events``).
 - :class:`TurnEnd` once silence after the last speech reached ``endpointing_ms``:
-  the caller flushes the turn into a final with ``speech_final: true``.
+  the caller flushes the turn into a final with ``speech_final: true``. With
+  endpointing off the turn still closes, after ``utterance_end_ms`` (else the default),
+  with ``speech_final`` false: its words are flushed, but no turn end is reported.
 - :class:`UtteranceEnd` once that silence reached ``utterance_end_ms``, carrying the
   end of the last speech (Deepgram's ``last_word_end``).
 
@@ -28,8 +30,10 @@ from .audio import SAMPLE_RATE
 FRAME_SAMPLES = 512
 SPEECH_THRESHOLD = 0.5
 SILENCE_THRESHOLD = 0.35
-# Deepgram's endpointing when a client asks for turns without setting it.
-DEFAULT_ENDPOINTING_MS = 10
+# Endpointing when a client asks for turns without setting it, or with ``true``.
+# Deepgram uses 10 ms on its own decoder; here a turn end cuts the audio Whisper decodes,
+# so a 32 ms dip between words must not end a turn (10 ms split one sentence in four).
+DEFAULT_ENDPOINTING_MS = 300
 
 FrameVad = Callable[[np.ndarray], float]
 """Speech probability of one frame of :data:`FRAME_SAMPLES` float32 samples; stateful
@@ -38,8 +42,8 @@ across the frames of one stream."""
 
 @dataclass(frozen=True)
 class TurnOptions:
-    """What a stream asked for. ``endpointing_ms`` None turns endpointing off (no
-    :class:`TurnEnd`); ``utterance_end_ms`` None sends no :class:`UtteranceEnd`."""
+    """What a stream asked for. ``endpointing_ms`` None turns endpointing off (turns
+    close without ``speech_final``); ``utterance_end_ms`` None sends no :class:`UtteranceEnd`."""
 
     endpointing_ms: int | None = DEFAULT_ENDPOINTING_MS
     utterance_end_ms: int | None = None
@@ -52,6 +56,7 @@ class SpeechStarted(NamedTuple):
 
 class TurnEnd(NamedTuple):
     timestamp: float
+    speech_final: bool = True
 
 
 class UtteranceEnd(NamedTuple):
@@ -93,6 +98,11 @@ class TurnDetector:
         self._pending = data[whole:].copy()
         return events
 
+    @property
+    def turn_open(self) -> bool:
+        """Speech came since the last :class:`TurnEnd` (or since the stream began)."""
+        return self._turn_open
+
     def _frame(self, frame: np.ndarray) -> list[TurnEvent]:
         probability = self._vad(frame)
         threshold = SILENCE_THRESHOLD if self._speaking else SPEECH_THRESHOLD
@@ -109,8 +119,7 @@ class TurnDetector:
         silence_ms = (self._samples - self._speech_end) * 1000 / SAMPLE_RATE
         if self._turn_open and silence_ms >= self._close_ms:
             self._turn_open = False
-            if self.options.endpointing_ms is not None:
-                events.append(TurnEnd(_seconds(self._samples)))
+            events.append(TurnEnd(_seconds(self._samples), self.options.endpointing_ms is not None))
         utterance_end = self.options.utterance_end_ms
         if self._utterance_open and utterance_end is not None and silence_ms >= utterance_end:
             self._utterance_open = False
