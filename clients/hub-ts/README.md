@@ -26,7 +26,7 @@ try {
 ## What is in it
 
 - `createHubClient({baseUrl, token, fetch?})`: `api` (typed `openapi-fetch` client), `upload`, `submitJob`, `getJob`, `waitForJob`, `resultMarkdown`. `submitJob` generates the `Idempotency-Key` once and reuses it when it retries after a transport error or a 502–504, like the Python `ResonaClient`. Errors are `HubError{status, code, message}` from the hub's `{error, message}` body.
-- `listen`: types and `openListen` / `listenUrl` for the Deepgram-style `WS /v1/listen` (binary `linear16` frames, `CloseStream`; `Results`, `Metadata`, `Error`, and on engines with `turn_events` the turn events `SpeechStarted` and `UtteranceEnd`).
+- `listen`: types and `openListen` / `listenUrl` for the Deepgram-style `WS /v1/listen` (binary `linear16` frames, `FINALIZE` (flush, the stream stays open; its final `Results` has `from_finalize: true`), `CLOSE_STREAM`; `Results`, `Metadata`, `Error`, and on engines with `turn_events` the turn events `SpeechStarted` and `UtteranceEnd`).
 - `verifyWebhook(headers, body, secret)`: Standard Webhooks verification of job webhooks with WebCrypto, returning the `JobEvent`.
 
 ## Development

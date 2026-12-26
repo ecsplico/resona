@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   audioFrame,
   CLOSE_STREAM,
+  FINALIZE,
   type ListenMessage,
   type ListenSocket,
   listenUrl,
@@ -76,6 +77,12 @@ describe("parseListenMessage", () => {
     expect(parsedEnd).toEqual(ended);
     if (parsedEnd?.type === "UtteranceEnd") expect(parsedEnd.last_word_end).toBe(2.08);
     expect(parseListenMessage("not json")).toBeNull();
+  });
+
+  it("keeps from_finalize on the final of a Finalize", () => {
+    expect(JSON.parse(FINALIZE)).toEqual({ type: "Finalize" });
+    const message = parseListenMessage(JSON.stringify({ ...RESULTS, from_finalize: true }));
+    expect(message?.type === "Results" && message.from_finalize).toBe(true);
   });
 });
 

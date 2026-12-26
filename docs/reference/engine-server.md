@@ -132,6 +132,7 @@ VAD-based live transcription with partial/confirmed output. Uses `LiveTranscribe
 | `type` | Additional fields | Description |
 |--------|------------------|-------------|
 | `"audio"` | `data` (base64 PCM int16), `sample_rate` | Stream audio continuously |
+| `"finalize"` | — | Flush the audio so far into one `"final"` with `from_finalize: true` and keep the session open; later audio starts a new segment |
 | `"stop"` | — | Flush remaining audio and close |
 | `"config"` | `language` | Change transcription language at runtime |
 
@@ -140,7 +141,7 @@ VAD-based live transcription with partial/confirmed output. Uses `LiveTranscribe
 | `type` | Additional fields | Description |
 |--------|------------------|-------------|
 | `"partial"` | `text`, `confirmed` | Current unstable hypothesis + stable confirmed portion |
-| `"final"` | `text` | Confirmed stable text for a completed utterance |
+| `"final"` | `text`, `delta`, `from_finalize` (finalize only) | Confirmed stable text for a completed utterance; the answer to `"finalize"` has `from_finalize: true` and is sent even when `delta` is empty |
 | `"stopped"` | — | Session stopped; final confirmed text already sent |
 | `"error"` | `message` | Error during processing |
 | `"keepalive"` | — | Sent every 30 s of client silence |

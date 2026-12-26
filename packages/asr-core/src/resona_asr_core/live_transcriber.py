@@ -513,22 +513,37 @@ class LiveTranscriber:
             confirmed_delta=text_to_emit,
         )
 
+    async def finalize(self) -> Optional[TranscriptionResult]:
+        """Flush the buffered audio like :meth:`flush`, then start a new segment.
+
+        The session stays usable: later audio is transcribed on its own, so its
+        words are not measured against the finalized segment. The confirmed
+        transcript keeps accumulating.
+        """
+        result = await self.flush()
+        self._new_segment()
+        return result
+
+    def _new_segment(self) -> None:
+        """Drop the per-segment state (buffer, local agreement, native session)."""
+        with self._lock:
+            self.buffer = np.array([], dtype=np.float32)
+        self._prev_text = ""
+        self._emitted_word_count = 0
+        self._last_processed_buffer_end = 0.0
+        self._stale_cycles = 0
+        if self._native and self._transcriber is not None:
+            self._session = self._transcriber.stream_session(
+                language=self.language, task=self.task
+            )
+
     def get_full_transcript(self) -> str:
         """Get the accumulated full transcript so far."""
         return self._confirmed_text
 
     def reset(self) -> None:
         """Reset all state for a new session."""
-        with self._lock:
-            self.buffer = np.array([], dtype=np.float32)
-        self._prev_text = ""
+        self._new_segment()
         self._confirmed_text = ""
-        self._emitted_word_count = 0
-        self._last_processed_buffer_end = 0.0
-        self._stale_cycles = 0
         self._audio_event.clear()
         self._audio_event_sync.clear()
-        if self._native and self._transcriber is not None:
-            self._session = self._transcriber.stream_session(
-                language=self.language, task=self.task
-            )

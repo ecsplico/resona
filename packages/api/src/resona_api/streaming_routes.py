@@ -19,6 +19,10 @@ official Deepgram SDK works against Resona unchanged for the core path:
     (``turn_events`` in ``GET /v1/listen/engines``) ``speech_final`` is the
     provider's, and its ``SpeechStarted`` / ``UtteranceEnd`` messages are
     forwarded unchanged.
+  * Control frames: ``Finalize`` flushes the audio sent so far into a final
+    ``Results`` with ``from_finalize: true`` and keeps the stream open;
+    ``KeepAlive`` keeps a cloud stream open through a pause without audio;
+    ``CloseStream`` flushes, sends the last ``Results`` and ``Metadata`` and closes.
 
 Parameter rules: ``engine`` wins; ``model`` selects an engine only when it names
 one this organization can stream (``GET /v1/listen/engines``), otherwise it is
@@ -92,7 +96,10 @@ router = APIRouter(tags=[CLIENT])
 # Encodings that map directly to the engine's int16 PCM input. No ``encoding`` means
 # "sniff": raw PCM passes through, container audio is decoded with ffmpeg.
 _PCM_ENCODINGS = {"linear16", "pcm_s16le", "s16le"}
-_END_OF_STREAM = ("closestream", "finalize")
+# Deepgram control frames (lowercased ``type``).
+_CLOSE_STREAM = "closestream"
+_FINALIZE = "finalize"
+_KEEP_ALIVE = "keepalive"
 
 # Container audio is decoded by this executable (looked up on PATH per socket).
 FFMPEG = "ffmpeg"
@@ -304,9 +311,11 @@ def _ws_url(http_url: str, language: str | None, initial_prompt: str | None = No
 
 def deepgram_results(
     transcript: str, *, is_final: bool, channels: int = 1, speech_final: bool | None = None,
+    from_finalize: bool = False,
 ) -> dict:
     """Build a Deepgram-shaped ``Results`` message. ``speech_final`` is the provider's
-    when it reports one, else every final is ``speech_final``."""
+    when it reports one, else every final is ``speech_final``; ``from_finalize`` marks
+    the final a client ``Finalize`` produced."""
     return {
         "type": "Results",
         "channel_index": [0, channels],
@@ -314,6 +323,7 @@ def deepgram_results(
         "start": 0.0,
         "is_final": is_final,
         "speech_final": is_final if speech_final is None else speech_final,
+        "from_finalize": from_finalize,
         "channel": {
             "alternatives": [
                 {
@@ -393,9 +403,11 @@ class ClientAudio:
     and the first binary frame starts like a container (:func:`is_container_audio`):
     then every binary frame goes into an ``ffmpeg`` subprocess and its PCM output
     (mono, ``sample_rate``) comes out instead. :meth:`frames` yields ``("audio",
-    pcm)`` and ``("text", frame)``; an end-of-stream text frame (CloseStream,
-    Finalize) comes only after ffmpeg has drained. Iteration ends at client
-    disconnect and raises :class:`StreamAborted` when decoding cannot go on.
+    pcm)`` and ``("text", frame)``; a ``CloseStream`` frame comes only after ffmpeg
+    has drained. ``Finalize`` passes through at once: draining would end the
+    container stream, so audio still inside ffmpeg goes into the next segment.
+    Iteration ends at client disconnect and raises :class:`StreamAborted` when
+    decoding cannot go on.
     ffmpeg is killed when iteration stops (use ``contextlib.aclosing``).
     """
 
@@ -445,7 +457,7 @@ class ClientAudio:
                 text = message.get("text")
                 if text is None:
                     continue
-                if self._proc is not None and _control_type(text) in _END_OF_STREAM:
+                if self._proc is not None and _control_type(text) == _CLOSE_STREAM:
                     await self._drain()
                 await self._queue.put(("text", text))
         except StreamAborted as exc:
@@ -743,7 +755,7 @@ async def _bridge(
                             "sample_rate": sample_rate,
                         }))
                     elif not await _handle_control(data, engine_ws, sample_rate):
-                        break  # CloseStream / Finalize -> stop reading client
+                        break  # CloseStream -> stop reading client
         finally:
             # Tell the engine to flush whatever remains.
             try:
@@ -759,7 +771,11 @@ async def _bridge(
                 continue
             mtype = msg.get("type")
 
-            if mtype in ("partial", "final"):
+            if mtype == "final" and msg.get("from_finalize"):
+                await client_ws.send_json(
+                    await _finalized_results(msg.get("delta") or "", pipeline, loop, channels)
+                )
+            elif mtype in ("partial", "final"):
                 delta = (msg.get("delta") or "").strip()
                 if delta:
                     transcript = await _postprocess(delta, pipeline, loop)
@@ -835,15 +851,8 @@ async def _bridge_cloud(
                 async for kind, data in frames:
                     if kind == "audio":
                         await session.send_audio(data)
-                        continue
-                    ctype = _control_type(data)
-                    if ctype in _END_OF_STREAM:
-                        break
-                    if ctype == "audio":  # Resona-native base64 JSON audio frame
-                        raw = base64.b64decode(json.loads(data).get("data", "") or "")
-                        if raw:
-                            await session.send_audio(raw)
-                    # KeepAlive and unknown control frames are ignored.
+                    elif not await _cloud_control(data, session):
+                        break  # CloseStream -> stop reading client
         finally:
             try:
                 await session.finish()
@@ -856,10 +865,12 @@ async def _bridge_cloud(
                 await client_ws.send_json(transcript.message)
             elif transcript.is_final:
                 text = await _postprocess(transcript.text, pipeline, loop)
-                if text or (turn_detection and transcript.speech_final):
+                # A Finalize answer reaches the client even when empty: it ends the flush.
+                if text or transcript.from_finalize or (turn_detection and transcript.speech_final):
                     await client_ws.send_json(deepgram_results(
                         text, is_final=True, channels=channels,
                         speech_final=transcript.speech_final if turn_detection else None,
+                        from_finalize=transcript.from_finalize,
                     ))
             elif interim_results and transcript.text:
                 await client_ws.send_json(
@@ -908,10 +919,41 @@ def _control_type(text: str) -> str:
     return (payload.get("type") or "").lower()
 
 
-async def _handle_control(text: str, engine_ws, sample_rate: int) -> bool:
-    """Process a JSON control/text frame from the client.
+async def _finalized_results(text: str, pipeline, loop, channels: int) -> dict:
+    """The final ``Results`` of a client ``Finalize``: sent even when the flush found no
+    speech, so the client knows the flush is done."""
+    text = text.strip()
+    if text:
+        text = await _postprocess(text, pipeline, loop)
+    return deepgram_results(text, is_final=True, channels=channels, from_finalize=True)
 
-    Returns False when the client signalled end-of-stream (CloseStream/Finalize).
+
+async def _cloud_control(text: str, session) -> bool:
+    """Process a JSON control/text frame from the client on a cloud bridge.
+
+    ``Finalize`` and ``KeepAlive`` go to the provider session; returns False on
+    ``CloseStream`` (end of stream).
+    """
+    ctype = _control_type(text)
+    if ctype == _CLOSE_STREAM:
+        return False
+    if ctype == _FINALIZE:
+        await session.finalize()
+    elif ctype == _KEEP_ALIVE:
+        await session.keep_alive()
+    elif ctype == "audio":  # Resona-native base64 JSON audio frame
+        raw = base64.b64decode(json.loads(text).get("data", "") or "")
+        if raw:
+            await session.send_audio(raw)
+    # unknown control frames are ignored
+    return True
+
+
+async def _handle_control(text: str, engine_ws, sample_rate: int) -> bool:
+    """Process a JSON control/text frame from the client on a local bridge.
+
+    ``Finalize`` asks the engine to flush (``finalize``); returns False on
+    ``CloseStream`` (end of stream).
     """
     try:
         payload = json.loads(text)
@@ -920,15 +962,17 @@ async def _handle_control(text: str, engine_ws, sample_rate: int) -> bool:
     if not isinstance(payload, dict):
         return True
     ctype = (payload.get("type") or "").lower()
-    if ctype in _END_OF_STREAM:
+    if ctype == _CLOSE_STREAM:
         return False
-    if ctype == "audio":  # Resona-native JSON audio frame (base64 already)
+    if ctype == _FINALIZE:
+        await engine_ws.send(json.dumps({"type": "finalize"}))
+    elif ctype == "audio":  # Resona-native JSON audio frame (base64 already)
         await engine_ws.send(json.dumps({
             "type": "audio",
             "data": payload.get("data", ""),
             "sample_rate": payload.get("sample_rate", sample_rate),
         }))
-    # KeepAlive and others: ignore (engine has its own keepalive)
+    # KeepAlive and others: ignore (the engine-server never times out an idle client)
     return True
 
 

@@ -4,18 +4,24 @@ WebSocket endpoint for live audio transcription with VAD and local agreement.
 Protocol:
   Client -> Server:
     {"type": "audio", "data": "<base64 PCM int16>", "sample_rate": 16000}
+    {"type": "finalize"}
     {"type": "stop"}
     {"type": "config", "language": "de"}
 
   Server -> Client:
     {"type": "partial", "text": "unstable text...", "confirmed": "stable text", "delta": "newly confirmed"}
     {"type": "final", "text": "confirmed stable text", "delta": "newly confirmed"}
+    {"type": "final", "text": "...", "delta": "...", "from_finalize": true}
     {"type": "stopped"}
     {"type": "error", "message": "..."}
     {"type": "keepalive"}
 
   ``delta`` carries only the words confirmed in this step (never the cumulative
   transcript) so proxies can forward incremental finals without re-deriving them.
+  ``finalize`` flushes the audio buffered so far, answers exactly one ``final``
+  with ``from_finalize: true`` (``delta`` empty when nothing was said) and keeps
+  the session open: later audio is transcribed as a new segment. ``stop`` flushes
+  and ends the session.
 
 Query params: ?language=de selects the transcription language (``auto``: the engine
 detects it); ?initial_prompt=... passes a vocabulary hint (e.g. key terms) to the
@@ -44,6 +50,18 @@ def _resample_to_16k(audio: np.ndarray, src_rate: int) -> np.ndarray:
     return np.interp(src_idx, np.arange(len(audio)), audio).astype(np.float32)
 
 
+async def _finalize(websocket: WebSocket, transcriber: LiveTranscriber, lock: asyncio.Lock) -> None:
+    """Flush the buffered audio into one ``from_finalize`` final; the session stays open."""
+    async with lock:  # after any transcription step in flight, before the next one
+        result = await transcriber.finalize()
+        await websocket.send_json({
+            "type": "final",
+            "text": transcriber.get_full_transcript(),
+            "delta": result.confirmed_delta if result else "",
+            "from_finalize": True,
+        })
+
+
 async def live_transcribe_websocket(websocket: WebSocket):
     """Handle a WebSocket connection for live transcription."""
     logger.info("Live WebSocket connection attempt")
@@ -61,6 +79,8 @@ async def live_transcribe_websocket(websocket: WebSocket):
         language=None if language == "auto" else language, initial_prompt=initial_prompt,
     )
     processing = True
+    # Serializes transcription steps of the process loop with finalize flushes.
+    transcribe_lock = asyncio.Lock()
 
     async def process_loop():
         while processing:
@@ -76,23 +96,24 @@ async def live_transcribe_websocket(websocket: WebSocket):
             if not transcriber.has_enough_audio():
                 continue
             try:
-                result = await transcriber.process()
-                if result is None:
-                    continue
+                async with transcribe_lock:
+                    result = await transcriber.process()
+                    if result is None:
+                        continue
 
-                if result.partial:
-                    await websocket.send_json({
-                        "type": "partial",
-                        "text": result.partial,
-                        "confirmed": result.confirmed,
-                        "delta": result.confirmed_delta,
-                    })
-                elif result.confirmed:
-                    await websocket.send_json({
-                        "type": "final",
-                        "text": result.confirmed,
-                        "delta": result.confirmed_delta,
-                    })
+                    if result.partial:
+                        await websocket.send_json({
+                            "type": "partial",
+                            "text": result.partial,
+                            "confirmed": result.confirmed,
+                            "delta": result.confirmed_delta,
+                        })
+                    elif result.confirmed:
+                        await websocket.send_json({
+                            "type": "final",
+                            "text": result.confirmed,
+                            "delta": result.confirmed_delta,
+                        })
             except WebSocketDisconnect:
                 break
             except Exception as e:
@@ -127,6 +148,9 @@ async def live_transcribe_websocket(websocket: WebSocket):
                         audio_float32 = _resample_to_16k(audio_float32, sample_rate)
 
                     transcriber.add_audio(audio_float32)
+
+                elif msg_type == "finalize":
+                    await _finalize(websocket, transcriber, transcribe_lock)
 
                 elif msg_type == "stop":
                     processing = False

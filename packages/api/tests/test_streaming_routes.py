@@ -961,3 +961,210 @@ def test_listen_engines_report_turn_events(fresh_org, client_headers, store_sett
     assert {e["name"]: e["turn_events"] for e in body["engines"]} == {
         "faster-whisper": False, "deepgram": True, "elevenlabs": False,
     }
+
+
+# ── Finalize keeps the stream open; KeepAlive keeps a cloud stream alive ─────
+
+class _FlushingEngineWS:
+    """engine-server ``/ws/live`` with finalize: each ``finalize`` answers one final
+    ``from_finalize`` message over the audio since the last flush ("" without audio),
+    ``stop`` ends the session."""
+
+    def __init__(self):
+        self.sent = []
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._audio = 0
+        self._segments = 0
+
+    async def send(self, msg):
+        frame = json.loads(msg)
+        self.sent.append(frame)
+        if frame["type"] == "audio":
+            self._audio += 1
+        elif frame["type"] == "finalize":
+            delta = ""
+            if self._audio:
+                self._segments += 1
+                delta = f"teil {self._segments}"
+            self._audio = 0
+            await self._queue.put(json.dumps(
+                {"type": "final", "text": delta, "delta": delta, "from_finalize": True}
+            ))
+        elif frame["type"] == "stop":
+            await self._queue.put(json.dumps({"type": "stopped"}))
+            await self._queue.put(_SENTINEL)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self._queue.get()
+        if item is _SENTINEL:
+            raise StopAsyncIteration
+        return item
+
+
+def _next_results(ws) -> dict:
+    """The next ``Results`` (a ``Metadata`` or ``Error`` instead fails the test)."""
+    msg = ws.receive_json()
+    assert msg["type"] == "Results", msg
+    return msg
+
+
+def test_finalize_on_local_bridge_flushes_and_keeps_the_stream_open(monkeypatch, client_headers, org_a):
+    engine_ws = _FlushingEngineWS()
+    monkeypatch.setattr(sr.websockets, "connect", lambda url, **k: _FakeConnect(engine_ws))
+    monkeypatch.setattr(reg, "resolve", lambda *a, **k: _local())
+    app = FastAPI()
+    app.include_router(sr.router)
+    with TestClient(app) as c:
+        c.headers.update(client_headers(org_a))
+        with c.websocket_connect("/v1/listen?encoding=linear16") as ws:
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            first = _next_results(ws)
+            ws.send_text(json.dumps({"type": "Finalize"}))  # nothing buffered
+            empty = _next_results(ws)
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            second = _next_results(ws)
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            rest = _until_metadata(ws)
+
+    for msg, text in ((first, "teil 1"), (empty, ""), (second, "teil 2")):
+        assert msg["is_final"] is True and msg["from_finalize"] is True
+        assert msg["channel"]["alternatives"][0]["transcript"] == text
+    assert rest[-1]["type"] == "Metadata"
+    assert [m["type"] for m in engine_ws.sent] == [
+        "audio", "finalize", "finalize", "audio", "finalize", "stop",
+    ]
+
+
+class _IdleDeepgramSocket:
+    """Deepgram's live socket as the provider runs it: closes the stream after ``idle``
+    seconds without any frame (NET-0001), answers ``Finalize`` with a final ``Results``
+    marked ``from_finalize`` (empty and not ``speech_final`` when no audio arrived since
+    the last one) and ends at ``CloseStream``."""
+
+    def __init__(self, idle: float):
+        self.sent = []
+        self.idle = idle
+        self.timed_out = False
+        self._loop = asyncio.get_running_loop()
+        self._last = self._loop.time()
+        self._out: asyncio.Queue = asyncio.Queue()
+        self._segments = 0
+        self._audio = False
+        self._watchdog = asyncio.create_task(self._watch())
+
+    async def _watch(self):
+        while True:
+            await asyncio.sleep(self.idle / 5)
+            if self._loop.time() - self._last > self.idle:
+                self.timed_out = True
+                await self._out.put(None)
+                return
+
+    async def send(self, msg):
+        self._last = self._loop.time()
+        self.sent.append(msg)
+        if isinstance(msg, bytes):
+            self._audio = True
+            return
+        ctype = json.loads(msg)["type"]
+        if ctype == "Finalize":
+            text = ""
+            if self._audio:
+                self._segments += 1
+                text = f"teil {self._segments}"
+            self._audio = False
+            await self._out.put(json.dumps({
+                "type": "Results", "is_final": True, "speech_final": False,
+                "from_finalize": True,
+                "channel": {"alternatives": [{"transcript": text}]},
+            }))
+        elif ctype == "CloseStream":
+            await self._out.put(None)
+
+    async def close(self):
+        self._watchdog.cancel()
+        await self._out.put(None)
+
+    def __aiter__(self):
+        return self._messages()
+
+    async def _messages(self):
+        while (item := await self._out.get()) is not None:
+            yield item
+
+
+def _deepgram_listen(monkeypatch, idle: float):
+    """A streaming app over the real Deepgram session and a fake Deepgram socket."""
+    sockets = []
+
+    async def connect(url, **kwargs):
+        sockets.append(_IdleDeepgramSocket(idle))
+        return sockets[-1]
+
+    monkeypatch.setattr("websockets.connect", connect)
+    monkeypatch.setattr(reg, "resolve", lambda *a, **k: _cloud("deepgram", "nova-3"))
+    monkeypatch.setattr(reg, "cloud_api_key", lambda p: "key")
+    app = FastAPI()
+    app.include_router(sr.router)
+    return app, sockets
+
+
+@pytest.mark.parametrize("turn", ["", "&endpointing=700"])
+def test_finalize_on_cloud_bridge_flushes_and_keeps_the_stream_open(
+    monkeypatch, cloud_org, client_headers, turn,
+):
+    """Deepgram answers each Finalize with ``speech_final: false``; the answer reaches the
+    client even when empty, with or without turn detection."""
+    app, sockets = _deepgram_listen(monkeypatch, idle=30.0)
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?engine=deepgram&encoding=linear16&private=false{turn}") as ws:
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            first = _next_results(ws)
+            ws.send_text(json.dumps({"type": "Finalize"}))  # nothing buffered
+            empty = _next_results(ws)
+            ws.send_bytes(b"\x00\x02" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            second = _next_results(ws)
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            rest = _until_metadata(ws)
+
+    for msg, text in ((first, "teil 1"), (empty, ""), (second, "teil 2")):
+        assert msg["is_final"] is True and msg["from_finalize"] is True
+        assert msg["channel"]["alternatives"][0]["transcript"] == text
+        assert msg["speech_final"] is (not turn)  # the provider's under turn detection
+    assert rest[-1]["type"] == "Metadata"
+    upstream = [m if isinstance(m, bytes) else json.loads(m)["type"] for m in sockets[0].sent]
+    assert upstream == [
+        b"\x00\x01" * 160, "Finalize", "Finalize", b"\x00\x02" * 160, "Finalize", "CloseStream",
+    ]
+
+
+def test_keepalive_keeps_a_cloud_stream_open_through_a_pause(monkeypatch, cloud_org, client_headers):
+    import time
+
+    idle = 1.0
+    app, sockets = _deepgram_listen(monkeypatch, idle=idle)
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect("/v1/listen?engine=deepgram&encoding=linear16&private=false") as ws:
+            for _ in range(10):  # 2 s without audio, twice the idle timeout
+                ws.send_text(json.dumps({"type": "KeepAlive"}))
+                time.sleep(idle / 5)
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "Finalize"}))
+            after_pause = _next_results(ws)
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            _until_metadata(ws)
+
+    assert not sockets[0].timed_out
+    assert after_pause["from_finalize"] is True
+    assert after_pause["channel"]["alternatives"][0]["transcript"] == "teil 1"
+    controls = [json.loads(m)["type"] for m in sockets[0].sent if not isinstance(m, bytes)]
+    assert controls.count("KeepAlive") == 10

@@ -96,3 +96,56 @@ def test_windowed_path_passes_initial_prompt_and_auto_language(monkeypatch):
     assert engine.kwargs[0]["initial_prompt"] == "Olanzapin, Quetiapin"
     assert engine.kwargs[0]["language"] is None
     assert engine.kwargs[1]["initial_prompt"] == " "  # unchanged default without key terms
+
+
+class _ScriptedEngine:
+    """Windowed engine: each transcribe call returns the next scripted text."""
+
+    def __init__(self, texts):
+        self.texts = list(texts)
+
+    def transcribe(self, audio, **kwargs):
+        return {"text": self.texts.pop(0), "language": "de", "segments": []}
+
+
+def test_finalize_starts_a_new_segment_on_the_windowed_path(monkeypatch):
+    import asyncio
+
+    engine = _ScriptedEngine(["eins zwei drei", "eins zwei drei", "eins zwei drei", "vier fünf"])
+    monkeypatch.setattr(lt_mod, "get_transcriber", lambda *a, **k: engine)
+    lt = LiveTranscriber(language="de")
+
+    async def run():
+        lt.add_audio(np.zeros(SAMPLE_RATE * 3, dtype=np.float32))
+        await lt.process()
+        confirmed = await lt.process()  # local agreement confirms all three words
+        first = await lt.finalize()
+        lt.add_audio(np.zeros(SAMPLE_RATE, dtype=np.float32))
+        second = await lt.finalize()
+        return confirmed, first, second
+
+    confirmed, first, second = asyncio.run(run())
+    assert confirmed.confirmed_delta == "eins zwei drei"
+    assert first.confirmed_delta == ""
+    assert second.confirmed_delta == "vier fünf"  # not swallowed by the first segment's count
+    assert second.confirmed == "eins zwei drei vier fünf"
+
+
+def test_finalize_opens_a_new_native_session(monkeypatch):
+    import asyncio
+
+    engine = _FakeStreamingEngine()
+    monkeypatch.setattr(lt_mod, "get_transcriber", lambda *a, **k: engine)
+    lt = LiveTranscriber(language="en")
+
+    async def run():
+        lt.add_audio(np.zeros(SAMPLE_RATE, dtype=np.float32))
+        first = await lt.finalize()
+        lt.add_audio(np.zeros(SAMPLE_RATE, dtype=np.float32))
+        await lt.process()
+        return first
+
+    first = asyncio.run(run())
+    assert first.confirmed_delta == "done"
+    assert engine.sessions[0].flushed is True
+    assert len(engine.sessions) == 2 and engine.sessions[1].fed  # later audio goes to a fresh session

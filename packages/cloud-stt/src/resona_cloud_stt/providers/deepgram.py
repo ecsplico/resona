@@ -191,6 +191,14 @@ class _DeepgramStream:
         except Exception:  # noqa: BLE001 - already closing
             pass
 
+    async def finalize(self) -> None:
+        """Deepgram flushes and answers with a ``Results`` marked ``from_finalize``."""
+        await self._ws.send(json.dumps({"type": "Finalize"}))
+
+    async def keep_alive(self) -> None:
+        """Deepgram closes a stream after 10 s without audio unless it gets ``KeepAlive``."""
+        await self._ws.send(json.dumps({"type": "KeepAlive"}))
+
     async def close(self) -> None:
         try:
             await self._ws.close()
@@ -225,4 +233,5 @@ def _stream_item(msg: dict) -> StreamTranscript | StreamEvent | None:
     return StreamTranscript(
         text=text, is_final=bool(msg.get("is_final")),
         speech_final=bool(msg.get("speech_final")),
+        from_finalize=bool(msg.get("from_finalize")),
     )
