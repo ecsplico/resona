@@ -59,6 +59,7 @@ No variable is required; the defaults serve `https://resona-hub.ecsplico.de`.
 | `FASTWHISPER_BATCHED` / `FASTWHISPER_BATCH_SIZE` | `true` / `4` | Internal engine: batched inference pipeline |
 | `ENGINE_CPUS` | `3` | Internal engine: CPU limit (`cpus`) |
 | `ENGINE_MEM_LIMIT` | `3g` | Internal engine: memory limit (`mem_limit`) |
+| `PIPER_VOICES_DIR` | `/opt/piper-voices` | Hub: directory of the Piper voices for private speech. The default is the directory baked into the image; `/data/piper-voices` for voices added at runtime ([Private speech](#private-speech-piper)) |
 | `LOGLEVEL` | `info` | Uvicorn log level (hub and engine). Access lines never carry query strings |
 
 `RESONA_BOOTSTRAP_ORGANIZATION_ID` is needed only when an old pre-identity database with job rows is migrated. A fresh volume does not need it.
@@ -299,6 +300,30 @@ docker volume rm hub-backup-drill && rm -rf "$T"
 ```
 
 Step 3 ends with `backup finished`; step 4 prints `restore complete` and `credentials_revoked: 1`. For a drill against the real repository, restore the latest snapshot on a machine that is not the production host (first block of this section) and run step 4 on its `dumps/hub-jjobs.sqlite`.
+
+## Private speech (Piper)
+
+`POST /v1/audio/speech` with `private: true` (the default) runs Piper inside the hub container: ONNX on the CPU, no torch, no network. Piper is the only local TTS engine in the image; `GET /v1/engines` lists it with `job_kind: "speech"`, `kind: "local-tts"`, `private: true`, without `cloud_enabled`. A request without `engine` uses it; `engine` naming a local engine that is not installed (`chatterbox`, `kokoro`, `qwen`, …) answers `503`. Formats: `mp3` (the default, constant bitrate), `wav` and `flac`; other formats are answered as WAV (see the `Content-Type`). Without `language` the German voice speaks.
+
+- **Where the voices live.** The image build downloads the voices listed in `packages/api/docker/piper-voices.json` into `/opt/piper-voices` (`PIPER_VOICES_DIR`): one pinned revision of [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) and a SHA-256 per file, checked at build time. The image ships `de_DE-thorsten-medium`. `PIPER_DOWNLOAD_VOICES=false` is set in the image: the container filesystem is read-only, so a missing voice is not fetched but answered with `503` naming the voice.
+- **Voice per request.** `voice` takes a Piper voice id (`de_DE-thorsten-medium`). Without `voice`, `language` picks the per-language default (`de` → `de_DE-thorsten-medium`, `en` → `en_US-lessac-medium`, …); those voices must be installed too.
+- **Resources.** Piper loads a voice on first use (about 65 MB per medium voice, kept in memory) and synthesizes faster than real time on one CPU core. No limits are set on the hub service for it.
+
+### Add a voice
+
+In the image (preferred; the voice is pinned and reviewed like code):
+
+1. Look up the voice in [voices.json](https://huggingface.co/rhasspy/piper-voices/blob/main/voices.json) and the SHA-256 of its `.onnx` and `.onnx.json` at the revision in `piper-voices.json` (`curl -sL https://huggingface.co/rhasspy/piper-voices/resolve/<revision>/<path> | shasum -a 256`). A newer voice may need a newer `revision`; then re-check the hashes of every listed voice.
+2. Add `"<voice id>": {"onnx_sha256": "…", "json_sha256": "…"}` under `voices`, merge, and roll out the next release image ([Image](#image)).
+
+Without a new image (a voice for one host, not pinned):
+
+```bash
+# in the hub container; /data is the only writable volume
+python -m piper.download_voices de_DE-thorsten-medium de_DE-kerstin-low --download-dir /data/piper-voices
+```
+
+Then set the Coolify variable `PIPER_VOICES_DIR=/data/piper-voices` and redeploy (the compose file passes it to the hub). The variable replaces the image directory, so list every voice you need in the download (Thorsten included).
 
 ## Logs
 

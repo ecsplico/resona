@@ -58,6 +58,8 @@ services:
       # e.g. "https://<gpu-host>,http://engine-faster-whisper:7001" (first
       # reachable wins; the internal CPU engine stays the fallback).
       RESONA_ENGINE_URLS: ${RESONA_ENGINE_URLS:-http://engine-faster-whisper:7001}
+      # Piper voices for private speech; the image bakes them into /opt/piper-voices.
+      PIPER_VOICES_DIR: ${PIPER_VOICES_DIR:-/opt/piper-voices}
       LOGLEVEL: ${LOGLEVEL:-info}
     healthcheck:
       test: ['CMD', 'python', '-c', "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7000/health', timeout=3)"]

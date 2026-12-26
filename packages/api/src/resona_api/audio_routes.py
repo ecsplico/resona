@@ -14,11 +14,13 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from typing import Annotated
 
 from decouple import config
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from resona_job_core import Candidate, JobResult, PolicyDenied, cloud_asr_endpoint_id
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
@@ -45,8 +47,14 @@ _DEFAULT_MODEL_ALIASES = frozenset({"", "whisper-1"})
 _TERMINAL = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 
-def _http_error(exc: Exception) -> HTTPException:
-    """Map a registry or provider error to an HTTPException."""
+def _http_error(exc: Exception, engine: str | None = None) -> HTTPException:
+    """Map a registry or provider error to an HTTPException (``engine``: the
+    resolved engine, named in a local engine's load failure)."""
+    from resona_tts_local.errors import EngineUnavailableError as LocalEngineUnavailable
+
+    if isinstance(exc, LocalEngineUnavailable):
+        return HTTPException(status_code=503,
+                             detail=f"local TTS engine '{engine}' is not available: {exc}")
     if isinstance(exc, (reg.EngineNotFoundError, reg.CapabilityError,
                         reg.PrivacyViolationError)):
         return HTTPException(status_code=400, detail=str(exc))
@@ -80,8 +88,9 @@ def _org_engines(session: Session, organization_id: str, languages: list[str] | 
     both hub-approved for and reported as tested (prepared). Cloud ASR candidates
     appear only when org settings enable cloud processing and approve their
     endpoint, and only on non-private workers. ``available`` means such a worker
-    is online now. Synchronous TTS engines of ``/v1/audio/speech`` follow the
-    same cloud rule. Nothing is probed over the network.
+    is online now. Synchronous TTS engines of ``/v1/audio/speech``: the local
+    engines installed in the hub (always private) and, under the same cloud rule,
+    cloud providers. Nothing is probed over the network.
 
     Audio candidates the organization has measured for ``languages`` (default: the
     settings ``language``) carry a ``recommendation`` (``recommendations.py``).
@@ -156,7 +165,7 @@ def _org_engines(session: Session, organization_id: str, languages: list[str] | 
             "candidates": [],
         }
         for e in reg.speech_catalogue()
-        if e.kind == "local" or settings.cloud_enabled
+        if (e.kind != "local-tts" or e.available) and (e.private or settings.cloud_enabled)
     ]
     default_profile = settings.execution_profiles.get(settings.default_execution_profile)
     default = next(
@@ -406,10 +415,30 @@ class SpeechRequest(BaseModel):
     input: str
     voice: str | None = None
     response_format: str = "mp3"
-    speed: float | None = None
+    speed: float | None = None  # local engines: 0.25–4.0 (_check_local_speed)
     engine: str | None = None
     private: bool = True
     language: str | None = None
+
+
+# OpenAI's range. Piper stretches by 1/speed without a bound: 0.01 asked for
+# minutes of audio and gigabytes of memory, a negative speed for noise. Checked
+# for local engines only, so the published schema (and the cloud path) stay as
+# they were; cloud providers apply their own limits.
+_LOCAL_SPEED = TypeAdapter(Annotated[float, Field(ge=0.25, le=4.0)])
+
+
+def _check_local_speed(speed: float | None) -> None:
+    """Reject ``speed`` outside 0.25–4.0 with the route's own validation error
+    (422, ``detail[].loc == ["body", "speed"]``)."""
+    if speed is None:
+        return
+    try:
+        _LOCAL_SPEED.validate_python(speed)
+    except ValidationError as exc:
+        raise RequestValidationError(
+            [{**err, "loc": ("body", "speed")} for err in exc.errors(include_url=False)]
+        ) from None
 
 
 def _first_chunk(chunks: Iterator[bytes]) -> bytes:
@@ -477,6 +506,8 @@ def create_speech(
         return _policy_denied(exc)
     except reg.EngineError as exc:
         raise _http_error(exc)
+    if info.kind == "local-tts":
+        _check_local_speed(body.speed)
     request = {
         "model": body.model,
         "voice": body.voice,
@@ -491,7 +522,7 @@ def create_speech(
         else:
             first = _first_chunk(stream["chunks"])
     except Exception as exc:
-        raise _http_error(exc)
+        raise _http_error(exc, info.name)
     if stream is None:
         return StreamingResponse(
             iter([result["audio"]]), media_type=result["content_type"]

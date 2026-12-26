@@ -267,6 +267,153 @@ def test_speech_stream_error_after_first_chunk_ends_the_body_and_logs(
     assert "hallo welt" not in record.getMessage()
 
 
+# ── /v1/audio/speech: local engines ─────────────────────────────────────────
+
+def _only_installed(*names):
+    """Fake the native libraries present: only ``names`` are importable."""
+    return patch("resona_tts_local.registry.installed_engines", return_value=sorted(names))
+
+
+def _speech_catalogue_only():
+    return patch.object(reg, "get_catalogue", side_effect=lambda *a, **k: reg.speech_catalogue())
+
+
+class _Tone:
+    """A local engine yielding two short tones, like piper's per-sentence chunks."""
+
+    def synthesize_chunks(self, text, **kwargs):
+        import numpy as np
+
+        for _ in range(2):
+            t = np.arange(11025, dtype=np.float32) / 22050
+            yield (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), 22050
+
+    def synthesize_stream(self, text, **kwargs):
+        from resona_tts_local.audio import wav_stream
+
+        return {"content_type": "audio/wav", "chunks": wav_stream(self.synthesize_chunks(text))}
+
+    def synthesize(self, text, **kwargs):
+        from resona_tts_local.audio import to_numpy, wav_result
+
+        import numpy as np
+        return wav_result(np.concatenate([to_numpy(s) for s, _ in self.synthesize_chunks(text)]), 22050)
+
+
+@pytest.mark.parametrize("fmt", ["mp3", "flac"])
+def test_private_speech_without_engine_is_piper_in_the_requested_format(fresh_client, fmt):
+    import io
+
+    import soundfile as sf
+
+    engines = []
+
+    def get_engine(name):
+        engines.append(name)
+        return _Tone()
+
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", side_effect=get_engine):
+        resp = fresh_client.post("/v1/audio/speech",
+                                 json={"input": "Hallo Welt", "private": True, "response_format": fmt})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == {"mp3": "audio/mpeg", "flac": "audio/flac"}[fmt]
+    assert set(engines) == {"piper"}
+    decoded, sr = sf.read(io.BytesIO(resp.content))
+    assert sr == 22050
+    assert len(decoded) >= 22050
+
+
+@pytest.mark.parametrize("speed", [0.01, 0, -1, 4.01])
+def test_local_speech_speed_outside_the_documented_range_is_422_before_any_engine(fresh_client, speed):
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", side_effect=AssertionError("never loaded")):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "speed": speed})
+    assert resp.status_code == 422
+    (issue,) = resp.json()["detail"]
+    assert issue["loc"] == ["body", "speed"]
+    assert issue["type"] in {"greater_than_equal", "less_than_equal"}
+
+
+def test_cloud_speech_speed_is_passed_to_the_provider_unchecked(fresh_client, fresh_org, store_settings):
+    store_settings(fresh_org, cloud_enabled=True)
+    info = _catalogue()[1]
+    with patch.object(reg, "resolve", return_value=info), \
+         patch.object(reg, "stream_tts", return_value=None), \
+         patch.object(reg, "run_tts",
+                      return_value={"audio": b"mp3bytes", "content_type": "audio/mpeg"}) as run_tts:
+        resp = fresh_client.post(
+            "/v1/audio/speech",
+            json={"input": "hallo", "engine": "deepgram", "private": False, "speed": 0.1},
+        )
+    assert resp.status_code == 200
+    assert run_tts.call_args.kwargs["speed"] == 0.1
+
+
+@pytest.mark.parametrize("speed", [0.25, 4.0])
+def test_speech_speed_at_the_range_limits_reaches_the_engine(fresh_client, speed):
+    seen = []
+
+    class _Recording(_Tone):
+        def synthesize_chunks(self, text, **kwargs):
+            seen.append(kwargs.get("speed"))
+            return super().synthesize_chunks(text, **kwargs)
+
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", return_value=_Recording()):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "speed": speed})
+    assert resp.status_code == 200
+    assert seen == [speed]
+
+
+def test_speech_with_an_uninstalled_local_engine_is_503(fresh_client):
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", side_effect=AssertionError("never loaded")):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "engine": "chatterbox"})
+    assert resp.status_code == 503
+    assert "chatterbox" in resp.json()["detail"]
+
+
+LOCAL_TTS = reg.EngineInfo("chatterbox", "local-tts", ["tts"], True, True, ["Chatterbox"])
+
+
+def _engine_unavailable():
+    from resona_tts_local.errors import EngineUnavailableError
+
+    return EngineUnavailableError("chatterbox not installed. Install: pip install chatterbox-tts")
+
+
+def test_local_engine_failing_to_load_is_503_on_the_buffered_path(fresh_client):
+    with patch.object(reg, "resolve", return_value=LOCAL_TTS), \
+         patch.object(reg, "stream_tts", return_value=None), \
+         patch.object(reg, "run_tts", side_effect=_engine_unavailable()):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "engine": "chatterbox"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"].startswith("local TTS engine 'chatterbox' is not available")
+
+
+def test_local_engine_failing_to_load_is_503_on_the_streaming_path(fresh_client):
+    def chunks():
+        raise _engine_unavailable()
+        yield b""
+
+    with patch.object(reg, "resolve", return_value=LOCAL_TTS), \
+         patch.object(reg, "stream_tts", return_value={"content_type": "audio/wav", "chunks": chunks()}):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "engine": "chatterbox"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"].startswith("local TTS engine 'chatterbox' is not available")
+
+
+def test_engines_lists_installed_local_speech_engines_without_cloud(fresh_client):
+    with _only_installed("piper"), \
+         patch.object(reg, "get_catalogue", side_effect=AssertionError("no engine-server probe")):
+        resp = fresh_client.get("/v1/engines")
+    assert resp.status_code == 200
+    speech = [e for e in resp.json()["engines"] if e["job_kind"] == "speech"]
+    assert [(e["name"], e["kind"], e["private"], e["available"]) for e in speech] == [
+        ("piper", "local-tts", True, True)]
+
+
 # ── /v1/audio/transcriptions: adapter onto the job path ─────────────────────
 
 @pytest.fixture

@@ -152,19 +152,26 @@ Content-Type: application/json
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `input` | string | (required) | Text to synthesise |
-| `engine` | string | (gateway default) | Engine name |
-| `voice` | string | `alloy` | Voice name |
-| `model` | string | `tts-1` | TTS model |
-| `response_format` | string | `mp3` | Audio format |
-| `speed` | float | `1.0` | Speed multiplier |
-| `private` | bool | `false` | Require a private engine |
+| `engine` | string | an installed private engine | Engine name |
+| `voice` | string | (engine default) | Voice name |
+| `language` | string | (engine default) | Language hint; local engines pick their voice by it |
+| `model` | string | (provider default) | TTS model |
+| `response_format` | string | `mp3` | Audio format; local engines write `mp3`, `wav`, `flac` and answer others as WAV |
+| `speed` | float | (engine default) | Speed multiplier |
+| `private` | bool | `true` | Local engines only; `false` also allows cloud providers |
+
+The hub image ships one local engine, Piper with the German voice `de_DE-thorsten-medium`, so a
+private request without `engine` is answered by Piper. A local engine that is not installed on the
+hub answers `503`. Where the hub keeps its voices and how to add one:
+[Coolify deployment](../server/coolify.md#private-speech-piper).
 
 **Example**
 
 ```bash
 curl http://localhost:7000/v1/audio/speech \
+  -H "Authorization: Bearer $RESONA_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"input": "Hello world", "engine": "openai", "voice": "nova"}' \
+  -d '{"input": "Guten Tag.", "private": true, "response_format": "mp3"}' \
   --output speech.mp3
 ```
 
@@ -185,7 +192,8 @@ an in-process engine from `resona-tts-local`.
   CPU-realtime, cross-platform. It ships as a base dependency of `resona-cli`, so
   offline synthesis works with no extra install.
 - Voices are downloaded on first use into `PIPER_VOICES_DIR` (default
-  `<model cache>/piper`). The default voice is German
+  `<model cache>/piper`); with `PIPER_DOWNLOAD_VOICES=false` only voices already
+  there are used (the hub image). The default voice is German
   (`de_DE-thorsten-medium`); `--language` selects a per-language default, and an
   explicit `--voice <piper-id>` (e.g. `de_DE-kerstin-low`) overrides it.
 - Offline output is always **WAV** (a non-`wav` `--format` is ignored with a
@@ -204,4 +212,4 @@ torch; install one with `just install-cli-kokoro` (or
 !!! note "`--private` and local TTS"
     Local engines are inherently private (no audio leaves the machine). Cloud
     providers are never private; if `--private` is set against the gateway and no
-    private TTS engine is configured, the request fails with `400 Bad Request`.
+    private TTS engine is installed there, the request fails with `409 Conflict`.

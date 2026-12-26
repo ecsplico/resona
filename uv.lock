@@ -5066,7 +5066,7 @@ dependencies = [
     { name = "resona-eval" },
     { name = "resona-job-core" },
     { name = "resona-postprocess" },
-    { name = "resona-tts-local" },
+    { name = "resona-tts-local", extra = ["piper"] },
     { name = "sqlmodel" },
     { name = "uvicorn" },
     { name = "websockets" },
@@ -5085,7 +5085,7 @@ requires-dist = [
     { name = "resona-eval", editable = "packages/eval" },
     { name = "resona-job-core", editable = "packages/job-core" },
     { name = "resona-postprocess", editable = "packages/postprocess" },
-    { name = "resona-tts-local", editable = "packages/tts-local" },
+    { name = "resona-tts-local", extras = ["piper"], editable = "packages/tts-local" },
     { name = "sqlmodel", specifier = ">=0.0.22" },
     { name = "uvicorn", specifier = ">=0.34.0" },
     { name = "websockets", specifier = ">=13.0" },
@@ -5598,7 +5598,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "piper-tts", marker = "extra == 'piper'", specifier = ">=1.4" },
     { name = "resona-asr-core", editable = "packages/asr-core" },
-    { name = "soundfile", specifier = ">=0.12" },
+    { name = "soundfile", specifier = ">=0.13" },
 ]
 provides-extras = ["kokoro", "qwen", "piper"]
 

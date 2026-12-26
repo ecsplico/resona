@@ -49,6 +49,34 @@ def test_explicit_voice_overrides_language(fake_piper):
     assert fake_piper["voice_cls"].loaded_from.endswith("de_DE-kerstin-low.onnx")
 
 
+def test_text_without_punctuation_reaches_piper_in_bounded_pieces(fake_piper):
+    from resona_tts_local.engines.piper import MAX_PIECE_CHARS
+
+    text = " ".join(f"wort{i}" for i in range(700))[:4000]  # no sentence end at all
+    engine = registry.get_engine("piper")
+    engine.synthesize(text, language="de")
+    texts = engine._voices["de_DE-thorsten-medium"].texts
+    assert len(texts) > 1
+    assert all(0 < len(t) <= MAX_PIECE_CHARS for t in texts)
+    assert " ".join(texts).split() == text.split()  # cut at spaces, no word lost or split
+
+
+def test_long_sentence_is_cut_at_a_comma_and_short_text_stays_one_piper_call(fake_piper):
+    from resona_tts_local.engines.piper import MAX_PIECE_CHARS
+
+    clause = "und dann ging es weiter " * 5
+    long_sentence = ", ".join([clause.strip()] * 8) + "."
+    engine = registry.get_engine("piper")
+    engine.synthesize(long_sentence, language="de")
+    texts = engine._voices["de_DE-thorsten-medium"].texts
+    assert all(len(t) <= MAX_PIECE_CHARS for t in texts)
+    assert all(t.endswith(",") for t in texts[:-1])
+
+    texts.clear()
+    engine.synthesize("Erster Satz. Zweiter Satz!\nDritter Satz?", language="de")
+    assert texts == ["Erster Satz. Zweiter Satz! Dritter Satz?"]
+
+
 def test_speed_maps_to_inverse_length_scale(fake_piper):
     engine = registry.get_engine("piper")
     engine.synthesize("x", language="de", speed=2.0)
@@ -71,3 +99,25 @@ def test_missing_native_lib_raises_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "piper", None)
     with pytest.raises(EngineUnavailableError):
         registry.get_engine("piper").synthesize("hi")
+
+
+def test_downloads_off_reports_a_missing_voice_without_fetching_or_creating_dirs(
+    fake_piper, monkeypatch, tmp_path,
+):
+    voices = tmp_path / "baked"  # does not exist: a read-only image must not need mkdir
+    monkeypatch.setenv("PIPER_VOICES_DIR", str(voices))
+    monkeypatch.setenv("PIPER_DOWNLOAD_VOICES", "false")
+    with pytest.raises(EngineUnavailableError) as exc:
+        registry.get_engine("piper").synthesize("x", language="fr")
+    assert "fr_FR-siwis-medium" in str(exc.value)
+    assert "PIPER_DOWNLOAD_VOICES" in str(exc.value)
+    assert fake_piper["downloaded"] == []
+    assert not voices.exists()
+
+
+def test_downloads_off_uses_a_present_voice(fake_piper, monkeypatch):
+    (fake_piper["dir"] / "de_DE-thorsten-medium.onnx").write_bytes(b"onnx")
+    monkeypatch.setenv("PIPER_DOWNLOAD_VOICES", "false")
+    result = registry.get_engine("piper").synthesize("hallo", language="de")
+    assert result["audio"][:4] == b"RIFF"
+    assert fake_piper["downloaded"] == []

@@ -110,6 +110,7 @@ def fake_piper(monkeypatch, tmp_path):
 
         def __init__(self, path):
             self.path = path
+            self.texts = []  # every text handed to synthesize
 
         @classmethod
         def load(cls, path, use_cuda=False):
@@ -118,6 +119,7 @@ def fake_piper(monkeypatch, tmp_path):
 
         def synthesize(self, text, syn_config=None):
             self.last_config = syn_config
+            self.texts.append(text)
             half = np.full(600, 100, dtype=np.int16)
             yield _Chunk(half, 22050)
             yield _Chunk(half, 22050)
