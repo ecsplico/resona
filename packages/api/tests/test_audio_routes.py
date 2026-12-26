@@ -325,11 +325,29 @@ def test_private_speech_without_engine_is_piper_in_the_requested_format(fresh_cl
 
 
 @pytest.mark.parametrize("speed", [0.01, 0, -1, 4.01])
-def test_speech_speed_outside_the_documented_range_is_422_before_any_engine(fresh_client, speed):
+def test_local_speech_speed_outside_the_documented_range_is_422_before_any_engine(fresh_client, speed):
     with _only_installed("piper"), _speech_catalogue_only(), \
          patch("resona_tts_local.registry.get_engine", side_effect=AssertionError("never loaded")):
         resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "speed": speed})
     assert resp.status_code == 422
+    (issue,) = resp.json()["detail"]
+    assert issue["loc"] == ["body", "speed"]
+    assert issue["type"] in {"greater_than_equal", "less_than_equal"}
+
+
+def test_cloud_speech_speed_is_passed_to_the_provider_unchecked(fresh_client, fresh_org, store_settings):
+    store_settings(fresh_org, cloud_enabled=True)
+    info = _catalogue()[1]
+    with patch.object(reg, "resolve", return_value=info), \
+         patch.object(reg, "stream_tts", return_value=None), \
+         patch.object(reg, "run_tts",
+                      return_value={"audio": b"mp3bytes", "content_type": "audio/mpeg"}) as run_tts:
+        resp = fresh_client.post(
+            "/v1/audio/speech",
+            json={"input": "hallo", "engine": "deepgram", "private": False, "speed": 0.1},
+        )
+    assert resp.status_code == 200
+    assert run_tts.call_args.kwargs["speed"] == 0.1
 
 
 @pytest.mark.parametrize("speed", [0.25, 4.0])

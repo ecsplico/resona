@@ -14,11 +14,13 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from typing import Annotated
 
 from decouple import config
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from resona_job_core import Candidate, JobResult, PolicyDenied, cloud_asr_endpoint_id
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
@@ -413,12 +415,30 @@ class SpeechRequest(BaseModel):
     input: str
     voice: str | None = None
     response_format: str = "mp3"
-    # OpenAI's range. Piper stretches by 1/speed without a bound: 0.01 asked for
-    # minutes of audio and gigabytes of memory, a negative speed for noise.
-    speed: float | None = Field(default=None, ge=0.25, le=4.0)
+    speed: float | None = None  # local engines: 0.25–4.0 (_check_local_speed)
     engine: str | None = None
     private: bool = True
     language: str | None = None
+
+
+# OpenAI's range. Piper stretches by 1/speed without a bound: 0.01 asked for
+# minutes of audio and gigabytes of memory, a negative speed for noise. Checked
+# for local engines only, so the published schema (and the cloud path) stay as
+# they were; cloud providers apply their own limits.
+_LOCAL_SPEED = TypeAdapter(Annotated[float, Field(ge=0.25, le=4.0)])
+
+
+def _check_local_speed(speed: float | None) -> None:
+    """Reject ``speed`` outside 0.25–4.0 with the route's own validation error
+    (422, ``detail[].loc == ["body", "speed"]``)."""
+    if speed is None:
+        return
+    try:
+        _LOCAL_SPEED.validate_python(speed)
+    except ValidationError as exc:
+        raise RequestValidationError(
+            [{**err, "loc": ("body", "speed")} for err in exc.errors(include_url=False)]
+        ) from None
 
 
 def _first_chunk(chunks: Iterator[bytes]) -> bytes:
@@ -486,6 +506,8 @@ def create_speech(
         return _policy_denied(exc)
     except reg.EngineError as exc:
         raise _http_error(exc)
+    if info.kind == "local-tts":
+        _check_local_speed(body.speed)
     request = {
         "model": body.model,
         "voice": body.voice,
