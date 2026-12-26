@@ -4248,7 +4248,12 @@ then waits up to <code>RESONA_SYNC_WAIT_SECONDS</code> (default <code>60</code>)
 </tr>
 </tbody>
 </table>
-<p>Returns raw audio bytes with the appropriate <code>Content-Type</code> header.</p>
+<p>Returns raw audio bytes with the appropriate <code>Content-Type</code> header. Engines that can stream
+(ElevenLabs, the local engines Piper and Kokoro) send the audio while it is synthesized, so the
+body may arrive chunked (<code>Transfer-Encoding: chunked</code>, no <code>Content-Length</code>); a local engine
+streams a WAV whose header sizes are <code>0xFFFFFFFF</code> (length unknown). Other engines send the
+complete audio. An error before the first audio byte is a normal error response; an engine
+error after it ends the body early and is logged on the hub.</p>
 <hr />
 <h3 id="deepgram-compatible-listen">Deepgram-compatible listen<a class="headerlink" href="#deepgram-compatible-listen" title="Permanent link">&para;</a></h3>
 <h4 id="live-ws-v1listen">Live: <code>WS /v1/listen</code><a class="headerlink" href="#live-ws-v1listen" title="Permanent link">&para;</a></h4>

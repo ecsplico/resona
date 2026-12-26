@@ -4459,7 +4459,7 @@
 <li>TypeScript client: <code>clients/hub-ts</code> (<code>@ecsplico/resona-hub-client</code>, bun, ESM, runtime dependency <code>openapi-fetch</code> only) types every route from <code>src/schema.d.ts</code>, generated from this document by <code>openapi-typescript</code> (<code>just contract</code> regenerates both; CI workflow <code>clients.yml</code> fails when the committed types differ). On top of the typed <code>api</code> client it adds <code>HubError{status, code, message}</code>, <code>upload</code>, <code>submitJob</code> (one <code>Idempotency-Key</code> per call, reused on retries after transport errors and 502–504, as <code>resona-client</code> does), <code>waitForJob</code>, <code>resultMarkdown</code> (range reads joined), <code>listenPrerecorded</code> (<code>POST /v1/listen</code>, <code>SyncWaitTimeout</code> with <code>jobId</code> on 504), hand-written types and <code>openListen</code> for <code>WS /v1/listen</code>, and <code>verifyWebhook</code> (Standard Webhooks via WebCrypto). Quick start: <code>clients/hub-ts/README.md</code>.</li>
 <li>This page is rendered from the committed document at docs build time by the MkDocs hook <code>scripts/mkdocs_openapi.py</code> (no network).</li>
 </ul>
-<p>Contract version <code>0.2.8</code> (OpenAPI 3.1.0).</p>
+<p>Contract version <code>0.2.9</code> (OpenAPI 3.1.0).</p>
 <h2 id="operations">Operations<a class="headerlink" href="#operations" title="Permanent link">&para;</a></h2>
 <h3 id="get-health"><code>GET /health</code><a class="headerlink" href="#get-health" title="Permanent link">&para;</a></h3>
 <p>Operation id: <code>health_get</code></p>
@@ -4739,7 +4739,10 @@ stored profiles that include this one must still resolve with the new revision.<
 <h3 id="post-v1audiospeech"><code>POST /v1/audio/speech</code><a class="headerlink" href="#post-v1audiospeech" title="Permanent link">&para;</a></h3>
 <p>Operation id: <code>audio_speech_create</code></p>
 <p><strong>Create Speech</strong></p>
-<p>OpenAI-compatible synchronous text-to-speech (local or cloud engines).</p>
+<p>OpenAI-compatible text-to-speech (local or cloud engines).</p>
+<p>Engines that can stream send the audio while it is synthesized (chunked
+body); the others send it once it is complete. Errors before the first
+audio byte are answered with the status codes below.</p>
 <p>Request body (required): <code>application/json</code>: <a href="#schema-SpeechRequest">SpeechRequest</a></p>
 <table>
 <thead>
@@ -4752,7 +4755,7 @@ stored profiles that include this one must still resolve with the new revision.<
 <tbody>
 <tr>
 <td>200</td>
-<td>The synthesized audio; the content type follows the engine and <code>response_format</code>.</td>
+<td>The synthesized audio; the content type follows the engine and <code>response_format</code>. Engines that can stream (ElevenLabs, local Piper and Kokoro) send it while it is synthesized, so the body may arrive chunked (<code>Transfer-Encoding: chunked</code>, no <code>Content-Length</code>). An engine error after the first chunk ends the body early.</td>
 <td><code>audio/*</code>: string (binary)</td>
 </tr>
 <tr>

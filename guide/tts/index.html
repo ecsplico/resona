@@ -3186,7 +3186,9 @@ format.</p>
 <a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;input&quot;: &quot;Hello world&quot;, &quot;engine&quot;: &quot;openai&quot;, &quot;voice&quot;: &quot;nova&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--output<span class="w"> </span>speech.mp3
 </code></pre></div>
-<p>The response is a binary audio stream. <code>Content-Type</code> is set to the MIME type of the requested
+<p>The response is a binary audio stream; engines that can stream (ElevenLabs, local Piper and
+Kokoro) send it chunked while it is synthesized, so playback can start before the whole text
+is spoken. <code>Content-Type</code> is set to the MIME type of the requested
 format (e.g. <code>audio/mpeg</code> for MP3).</p>
 <hr />
 <h2 id="local-offline-tts">Local / offline TTS<a class="headerlink" href="#local-offline-tts" title="Permanent link">&para;</a></h2>

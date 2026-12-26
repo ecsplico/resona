@@ -2091,7 +2091,7 @@
   },
   "info": {
     "title": "resona-api",
-    "version": "0.2.8"
+    "version": "0.2.9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2530,7 +2530,7 @@
     },
     "/v1/audio/speech": {
       "post": {
-        "description": "OpenAI-compatible synchronous text-to-speech (local or cloud engines).",
+        "description": "OpenAI-compatible text-to-speech (local or cloud engines).\n\nEngines that can stream send the audio while it is synthesized (chunked\nbody); the others send it once it is complete. Errors before the first\naudio byte are answered with the status codes below.",
         "operationId": "audio_speech_create",
         "requestBody": {
           "content": {
@@ -2552,7 +2552,7 @@
                 }
               }
             },
-            "description": "The synthesized audio; the content type follows the engine and `response_format`."
+            "description": "The synthesized audio; the content type follows the engine and `response_format`. Engines that can stream (ElevenLabs, local Piper and Kokoro) send it while it is synthesized, so the body may arrive chunked (`Transfer-Encoding: chunked`, no `Content-Length`). An engine error after the first chunk ends the body early."
           },
           "400": {
             "content": {
