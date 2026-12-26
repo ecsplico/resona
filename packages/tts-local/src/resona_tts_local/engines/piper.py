@@ -9,6 +9,7 @@ Preset voices only (no cloning / instruct). Voices are downloaded on first use
 into ``PIPER_VOICES_DIR`` (or ``<model_cache_dir()>/piper``).
 """
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -16,9 +17,9 @@ from decouple import config
 
 from resona_asr_core.model_cache import configure_model_cache, model_cache_dir
 
-from ..audio import wav_result
+from ..audio import wav_result, wav_stream
 from ..errors import EngineUnavailableError
-from ..types import SpeechResult
+from ..types import SpeechResult, SpeechStream
 from ._base import lazy_import
 
 log = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ class PiperEngine:
         self._voices[voice_id] = voice
         return voice
 
-    def synthesize_array(
+    def synthesize_chunks(
         self,
         text: str,
         *,
@@ -102,25 +103,34 @@ class PiperEngine:
         speed: float = 1.0,
         seed: int | None = None,
         **_kwargs,
-    ) -> tuple[np.ndarray, int]:
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Yield ``(float32 samples, sample_rate)`` per sentence Piper synthesizes;
+        one second of silence when it produces none."""
         piper = lazy_import("piper", install=_INSTALL)
         voice_obj = self._ensure_voice(_resolve_voice(voice, language))
         # Piper: larger length_scale = slower, so speed is its inverse.
         cfg = piper.SynthesisConfig(length_scale=1.0 / speed if speed else 1.0)
 
-        chunks: list[np.ndarray] = []
-        sample_rate = 22050
+        produced = False
         for chunk in voice_obj.synthesize(text, syn_config=cfg):
-            sample_rate = chunk.sample_rate
+            produced = True
             samples = np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
-            chunks.append(samples.astype(np.float32) / 32768.0)
+            yield samples.astype(np.float32) / 32768.0, chunk.sample_rate
+        if not produced:
+            yield np.zeros(22050, dtype=np.float32), 22050
 
-        if not chunks:
-            return np.zeros(sample_rate, dtype=np.float32), sample_rate
-        return np.concatenate(chunks), sample_rate
+    def synthesize_array(self, text: str, **kwargs) -> tuple[np.ndarray, int]:
+        chunks = list(self.synthesize_chunks(text, **kwargs))
+        return np.concatenate([samples for samples, _ in chunks]), chunks[-1][1]
 
     def synthesize(self, text: str, **kwargs) -> SpeechResult:
         # ref_audio/ref_text/instruct accepted for protocol compatibility and
         # ignored — Piper has preset voices only.
         samples, sr = self.synthesize_array(text, **kwargs)
         return wav_result(samples, sr)
+
+    def synthesize_stream(self, text: str, **kwargs) -> SpeechStream:
+        return SpeechStream(
+            content_type="audio/wav",
+            chunks=wav_stream(self.synthesize_chunks(text, **kwargs)),
+        )

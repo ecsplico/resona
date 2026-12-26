@@ -18,7 +18,7 @@ from .registry import (
     recommended_engine,
     recommended_offline_engine,
 )
-from .types import SpeechResult
+from .types import SpeechResult, SpeechStream
 
 __all__ = [
     "ENGINE_INFO",
@@ -26,6 +26,7 @@ __all__ = [
     "EngineUnavailableError",
     "LocalTTSError",
     "SpeechResult",
+    "SpeechStream",
     "UnknownEngineError",
     "get_engine",
     "installed_engines",

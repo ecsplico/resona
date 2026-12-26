@@ -310,3 +310,42 @@ def run_tts(
         response_format=response_format,
         options=options,
     )
+
+
+def stream_tts(
+    info: EngineInfo,
+    text: str,
+    *,
+    model: str | None = None,
+    voice: str | None = None,
+    response_format: str = "mp3",
+    speed: float | None = None,
+    language: str | None = None,
+) -> dict | None:
+    """Open a streaming synthesis ``{content_type, chunks}``, or None when the
+    engine cannot stream (then :func:`run_tts` applies).
+
+    Same arguments and dispatch as :func:`run_tts`. Synthesis starts with the
+    first ``next(chunks)``, so engine and provider errors raise there.
+    """
+    if info.kind == "local-tts":
+        from resona_tts_local.registry import get_engine
+        stream = getattr(get_engine(info.name), "synthesize_stream", None)
+        if stream is None:
+            return None
+        return stream(text, voice=voice, language=language or "en")
+
+    from resona_cloud_tts.errors import MissingAPIKeyError
+    from resona_cloud_tts.registry import get_provider, supports_streaming
+    if not supports_streaming(info.provider):
+        return None
+    key = _cloud_key(info.provider, MissingAPIKeyError)
+    options = {"speed": speed} if speed is not None else None
+    return get_provider(info.provider).synthesize_stream(
+        text,
+        api_key=key,
+        model=model,
+        voice=voice,
+        response_format=response_format,
+        options=options,
+    )

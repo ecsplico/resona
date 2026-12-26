@@ -13,7 +13,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from decouple import config
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -412,11 +412,39 @@ class SpeechRequest(BaseModel):
     language: str | None = None
 
 
+def _first_chunk(chunks: Iterator[bytes]) -> bytes:
+    """The first non-empty chunk (b"" when the engine sends none)."""
+    for chunk in chunks:
+        if chunk:
+            return chunk
+    return b""
+
+
+def _relay(engine: str, first: bytes, chunks: Iterator[bytes]) -> Iterator[bytes]:
+    """Send ``first``, then the rest as the engine produces it.
+
+    The status line went out with ``first``: a later engine error ends the body
+    early and is logged (engine and error only, never the text).
+    """
+    if first:
+        yield first
+    try:
+        for chunk in chunks:
+            if chunk:
+                yield chunk
+    except Exception as exc:  # noqa: BLE001 — nothing to report to the client any more
+        log.warning("speech stream from %s ended early: %s: %s", engine, type(exc).__name__, exc)
+
+
 @router.post(
     "/v1/audio/speech", tags=["Audio"], operation_id="audio_speech_create", response_class=Response,
     responses={
         200: {"content": {"audio/*": {"schema": {"type": "string", "format": "binary"}}},
-              "description": "The synthesized audio; the content type follows the engine and `response_format`."},
+              "description": (
+                  "The synthesized audio; the content type follows the engine and `response_format`. "
+                  "Engines that can stream (ElevenLabs, local Piper and Kokoro) send it while it is "
+                  "synthesized, so the body may arrive chunked (`Transfer-Encoding: chunked`, no "
+                  "`Content-Length`). An engine error after the first chunk ends the body early.")},
         **schemas.error_responses({
             400: [schemas.DETAIL],
             403: ["policy_denied"],
@@ -431,7 +459,12 @@ def create_speech(
     body: SpeechRequest,
     principal: Principal = Depends(client_principal),
 ):
-    """OpenAI-compatible synchronous text-to-speech (local or cloud engines)."""
+    """OpenAI-compatible text-to-speech (local or cloud engines).
+
+    Engines that can stream send the audio while it is synthesized (chunked
+    body); the others send it once it is complete. Errors before the first
+    audio byte are answered with the status codes below.
+    """
     try:
         with Session(db_engine) as session:
             info = admit_speech(
@@ -444,18 +477,25 @@ def create_speech(
         return _policy_denied(exc)
     except reg.EngineError as exc:
         raise _http_error(exc)
+    request = {
+        "model": body.model,
+        "voice": body.voice,
+        "response_format": body.response_format,
+        "speed": body.speed,
+        "language": body.language,
+    }
     try:
-        result = reg.run_tts(
-            info,
-            body.input,
-            model=body.model,
-            voice=body.voice,
-            response_format=body.response_format,
-            speed=body.speed,
-            language=body.language,
-        )
+        stream = reg.stream_tts(info, body.input, **request)
+        if stream is None:
+            result = reg.run_tts(info, body.input, **request)
+        else:
+            first = _first_chunk(stream["chunks"])
     except Exception as exc:
         raise _http_error(exc)
+    if stream is None:
+        return StreamingResponse(
+            iter([result["audio"]]), media_type=result["content_type"]
+        )
     return StreamingResponse(
-        iter([result["audio"]]), media_type=result["content_type"]
+        _relay(info.name, first, stream["chunks"]), media_type=stream["content_type"]
     )

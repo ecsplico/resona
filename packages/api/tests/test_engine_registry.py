@@ -177,3 +177,56 @@ def test_run_tts_local_dispatches_to_engine(monkeypatch):
     result = reg.run_tts(info, "hallo", voice="af_heart", language="de")
     assert result == {"audio": b"RIFFwav", "content_type": "audio/wav"}
     assert captured == {"text": "hallo", "voice": "af_heart", "language": "de"}
+
+
+def test_stream_tts_cloud_streams_through_provider(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "elkey")
+    captured = {}
+
+    class FakeProvider:
+        @staticmethod
+        def synthesize_stream(text, *, api_key, model=None, voice=None,
+                              response_format="mp3", options=None):
+            captured.update(text=text, api_key=api_key, options=options)
+            return {"content_type": "audio/mpeg", "chunks": iter([b"a", b"b"])}
+
+    monkeypatch.setattr("resona_cloud_tts.registry.get_provider", lambda n: FakeProvider)
+    info = reg.EngineInfo("elevenlabs", "cloud", ["stt", "tts"], False, True,
+                          [], provider="elevenlabs")
+    stream = reg.stream_tts(info, "hallo", speed=1.2)
+    assert stream["content_type"] == "audio/mpeg"
+    assert list(stream["chunks"]) == [b"a", b"b"]
+    assert captured == {"text": "hallo", "api_key": "elkey", "options": {"speed": 1.2}}
+
+
+def test_stream_tts_is_none_for_providers_without_streaming(monkeypatch):
+    monkeypatch.setattr("resona_cloud_tts.registry.get_provider",
+                        lambda n: (_ for _ in ()).throw(AssertionError("no provider call")))
+    info = reg.EngineInfo("openai", "cloud", ["stt", "tts"], False, True,
+                          [], provider="openai")
+    assert reg.stream_tts(info, "hallo") is None
+
+
+def test_stream_tts_local_uses_engine_stream(monkeypatch):
+    captured = {}
+
+    class StreamingEngine:
+        def synthesize_stream(self, text, *, voice=None, language="en"):
+            captured.update(text=text, voice=voice, language=language)
+            return {"content_type": "audio/wav", "chunks": iter([b"RIFF"])}
+
+    monkeypatch.setattr("resona_tts_local.registry.get_engine", lambda name: StreamingEngine())
+    info = reg.EngineInfo("kokoro", "local-tts", ["tts"], True, True, ["Kokoro"])
+    stream = reg.stream_tts(info, "hallo", voice="af_heart", language="de")
+    assert list(stream["chunks"]) == [b"RIFF"]
+    assert captured == {"text": "hallo", "voice": "af_heart", "language": "de"}
+
+
+def test_stream_tts_local_is_none_without_engine_stream(monkeypatch):
+    class BatchEngine:
+        def synthesize(self, text, **kwargs):
+            raise AssertionError("stream_tts never synthesizes")
+
+    monkeypatch.setattr("resona_tts_local.registry.get_engine", lambda name: BatchEngine())
+    info = reg.EngineInfo("chatterbox", "local-tts", ["tts"], True, True, [])
+    assert reg.stream_tts(info, "hallo") is None

@@ -20,6 +20,16 @@ def test_synthesize_array_concatenates_chunks(fake_piper):
     assert samples.dtype.name == "float32"
 
 
+def test_synthesize_stream_yields_wav_per_piper_chunk(fake_piper):
+    stream = registry.get_engine("piper").synthesize_stream("hallo", language="de")
+    assert stream["content_type"] == "audio/wav"
+    first, second = list(stream["chunks"])
+    assert first[:4] == b"RIFF"
+    assert int.from_bytes(first[24:28], "little") == 22050
+    assert len(first) == 44 + 600 * 2
+    assert len(second) == 600 * 2
+
+
 def test_language_maps_to_voice(fake_piper):
     registry.get_engine("piper").synthesize("x", language="en")
     voice, _ = fake_piper["downloaded"][-1] if fake_piper["downloaded"] else (None, None)

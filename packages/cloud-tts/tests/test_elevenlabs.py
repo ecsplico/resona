@@ -59,6 +59,35 @@ def test_synthesize_rejects_unsupported_format():
 
 
 @respx.mock
+def test_synthesize_stream_posts_to_stream_path_and_yields_body(fake_audio):
+    route = respx.post(f"{URL}/stream").mock(
+        return_value=httpx.Response(200, content=fake_audio)
+    )
+    stream = elevenlabs.synthesize_stream("hallo", api_key="elkey")
+    assert stream["content_type"] == "audio/mpeg"
+    assert not route.called  # the request opens with the first chunk
+    assert b"".join(stream["chunks"]) == fake_audio
+    req = route.calls.last.request
+    assert req.headers["xi-api-key"] == "elkey"
+    assert req.url.params["output_format"] == "mp3_44100_128"
+
+
+def test_synthesize_stream_rejects_unsupported_format():
+    with pytest.raises(CloudTTSError):
+        elevenlabs.synthesize_stream("hi", api_key="elkey", response_format="flac")
+
+
+@respx.mock
+def test_synthesize_stream_raises_provider_error_at_first_chunk():
+    respx.post(f"{URL}/stream").mock(return_value=httpx.Response(401, text="bad key"))
+    stream = elevenlabs.synthesize_stream("hi", api_key="bad")
+    with pytest.raises(ProviderHTTPError) as exc:
+        next(stream["chunks"])
+    assert exc.value.status_code == 401
+    assert exc.value.body == "bad key"
+
+
+@respx.mock
 def test_synthesize_raises_on_401():
     respx.post(URL).mock(return_value=httpx.Response(401, text="bad key"))
     with pytest.raises(ProviderHTTPError) as exc:

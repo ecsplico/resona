@@ -14,6 +14,16 @@ def test_synthesize_array_concatenates_chunks(fake_kokoro):
     assert len(samples) == 2400  # two 1200-sample chunks
 
 
+def test_synthesize_stream_yields_wav_per_kokoro_segment(fake_kokoro):
+    stream = registry.get_engine("kokoro").synthesize_stream("hallo", language="en")
+    assert stream["content_type"] == "audio/wav"
+    first, second = list(stream["chunks"])
+    assert first[:4] == b"RIFF"
+    assert int.from_bytes(first[24:28], "little") == 24000
+    assert len(first) == 44 + 1200 * 2
+    assert len(second) == 1200 * 2
+
+
 def test_language_maps_to_pipeline(fake_kokoro):
     engine = registry.get_engine("kokoro")
     engine.synthesize("x", language="ja")

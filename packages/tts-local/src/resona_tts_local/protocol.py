@@ -3,7 +3,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from .types import SpeechResult
+from .types import SpeechResult, SpeechStream
 
 
 @runtime_checkable
@@ -46,4 +46,11 @@ class LocalTTSEngine(Protocol):
         self, text: str, **kwargs
     ) -> tuple[np.ndarray, int]:  # pragma: no cover - optional
         """Optional: return the raw ``(float32 waveform, sample_rate)``."""
+        ...
+
+    def synthesize_stream(
+        self, text: str, **kwargs
+    ) -> SpeechStream:  # pragma: no cover - optional
+        """Optional, for engines that produce audio incrementally: the audio as
+        a streaming WAV, one chunk per synthesized segment."""
         ...
