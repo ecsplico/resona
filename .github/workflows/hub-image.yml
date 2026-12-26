@@ -1,0 +1,66 @@
+name: Hub image (PR check)
+
+# Builds the hub image (packages/api/Dockerfile) without pushing and smoke-tests
+# it: private German speech as MP3 from the baked Piper voice in a read-only
+# container as on Coolify, 503 for local engines not in the image, no torch.
+# Triggers on everything the image copies; the other images (docker-build.yml)
+# contain none of the hub-only packages (tts-local, cloud-tts, api, mcp).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/api/**'
+      - 'packages/asr-core/**'
+      - 'packages/cloud-stt/**'
+      - 'packages/cloud-tts/**'
+      - 'packages/tts-local/**'
+      - 'packages/postprocess/**'
+      - 'packages/eval/**'
+      - 'packages/job-core/**'
+      - 'packages/client/**'
+      - 'apps/resona-mcp/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'scripts/smoke_hub_speech.sh'
+      - '.github/workflows/hub-image.yml'
+  pull_request:
+    paths:
+      - 'packages/api/**'
+      - 'packages/asr-core/**'
+      - 'packages/cloud-stt/**'
+      - 'packages/cloud-tts/**'
+      - 'packages/tts-local/**'
+      - 'packages/postprocess/**'
+      - 'packages/eval/**'
+      - 'packages/job-core/**'
+      - 'packages/client/**'
+      - 'apps/resona-mcp/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'scripts/smoke_hub_speech.sh'
+      - '.github/workflows/hub-image.yml'
+
+jobs:
+  build:
+    name: Build resona-hub
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packages/api/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: resona-hub:ci
+          cache-from: type=gha,scope=resona-hub
+          cache-to: type=gha,mode=max,scope=resona-hub
+
+      - name: Smoke test (speech)
+        run: scripts/smoke_hub_speech.sh resona-hub:ci

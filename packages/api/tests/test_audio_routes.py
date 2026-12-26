@@ -324,6 +324,30 @@ def test_private_speech_without_engine_is_piper_in_the_requested_format(fresh_cl
     assert len(decoded) >= 22050
 
 
+@pytest.mark.parametrize("speed", [0.01, 0, -1, 4.01])
+def test_speech_speed_outside_the_documented_range_is_422_before_any_engine(fresh_client, speed):
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", side_effect=AssertionError("never loaded")):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "speed": speed})
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("speed", [0.25, 4.0])
+def test_speech_speed_at_the_range_limits_reaches_the_engine(fresh_client, speed):
+    seen = []
+
+    class _Recording(_Tone):
+        def synthesize_chunks(self, text, **kwargs):
+            seen.append(kwargs.get("speed"))
+            return super().synthesize_chunks(text, **kwargs)
+
+    with _only_installed("piper"), _speech_catalogue_only(), \
+         patch("resona_tts_local.registry.get_engine", return_value=_Recording()):
+        resp = fresh_client.post("/v1/audio/speech", json={"input": "hallo", "speed": speed})
+    assert resp.status_code == 200
+    assert seen == [speed]
+
+
 def test_speech_with_an_uninstalled_local_engine_is_503(fresh_client):
     with _only_installed("piper"), _speech_catalogue_only(), \
          patch("resona_tts_local.registry.get_engine", side_effect=AssertionError("never loaded")):

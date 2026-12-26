@@ -10,23 +10,49 @@ import hashlib
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/{revision}/{family}/{lang}/{name}/{quality}/{voice}{ext}"
+ATTEMPTS = 3
+BACKOFF_SECONDS = 2  # doubled after every failed attempt
+RETRY_STATUS = {429, 500, 502, 503, 504}
 VOICE = re.compile(r"^(?P<family>[a-z]+)_(?P<region>[A-Z]+)-(?P<name>[^-]+)-(?P<quality>[a-z_]+)$")
 
 
+def download(url: str, tmp: Path, *, attempts: int = ATTEMPTS, sleep=time.sleep) -> str:
+    """Write ``url`` to ``tmp``, return its SHA-256. Retries 429/5xx and broken
+    connections with a short backoff; any other HTTP error fails at once."""
+    for attempt in range(1, attempts + 1):
+        digest = hashlib.sha256()
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, tmp.open("wb") as out:
+                while chunk := response.read(1 << 20):
+                    digest.update(chunk)
+                    out.write(chunk)
+            return digest.hexdigest()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRY_STATUS or attempt == attempts:
+                raise
+            reason = f"HTTP {exc.code}"
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+            if attempt == attempts:
+                raise
+            reason = type(exc).__name__
+        delay = BACKOFF_SECONDS * 2 ** (attempt - 1)
+        print(f"{tmp.name}: {reason}, retrying in {delay} s", file=sys.stderr)
+        sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def fetch(url: str, dest: Path, sha256: str) -> None:
-    digest = hashlib.sha256()
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=120) as response, tmp.open("wb") as out:
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            out.write(chunk)
-    if digest.hexdigest() != sha256:
+    actual = download(url, tmp)
+    if actual != sha256:
         tmp.unlink()
-        sys.exit(f"{dest.name}: sha256 {digest.hexdigest()} does not match the manifest ({sha256})")
+        sys.exit(f"{dest.name}: sha256 {actual} does not match the manifest ({sha256})")
     tmp.rename(dest)
 
 

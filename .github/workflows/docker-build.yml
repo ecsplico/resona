@@ -2,6 +2,7 @@ name: Docker build (PR check)
 
 # Builds every image without pushing — catches Dockerfile / dependency
 # breakage on PRs before a tag actually triggers a real GHCR push.
+# The hub image has its own workflow with a smoke test (hub-image.yml).
 
 on:
   push:
@@ -12,9 +13,6 @@ on:
       - 'apps/resona-worker/**'
       - 'pyproject.toml'
       - 'uv.lock'
-      - 'packages/api/docker/**'
-      - 'packages/tts-local/**'
-      - 'scripts/smoke_hub_speech.sh'
       - '.github/workflows/docker-build.yml'
   pull_request:
     paths:
@@ -23,9 +21,6 @@ on:
       - 'apps/resona-worker/**'
       - 'pyproject.toml'
       - 'uv.lock'
-      - 'packages/api/docker/**'
-      - 'packages/tts-local/**'
-      - 'scripts/smoke_hub_speech.sh'
       - '.github/workflows/docker-build.yml'
 
 jobs:
@@ -39,7 +34,6 @@ jobs:
           - { name: resona-engine-faster-whisper, dockerfile: packages/engine-faster-whisper/Dockerfile, build_args: "" }
           - { name: resona-engine-whisper,        dockerfile: packages/engine-whisper/Dockerfile,        build_args: "" }
           - { name: resona-engine-voxtral,        dockerfile: packages/engine-voxtral/Dockerfile,        build_args: "" }
-          - { name: resona-hub,                   dockerfile: packages/api/Dockerfile,                   build_args: "" }
           - { name: resona-worker,                dockerfile: apps/resona-worker/Dockerfile,             build_args: "" }
           - name: resona-worker-cuda
             dockerfile: apps/resona-worker/Dockerfile
@@ -61,12 +55,3 @@ jobs:
           build-args: ${{ matrix.image.build_args }}
           cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
-          # The hub image is loaded for the smoke test below; the others stay in the cache.
-          load: ${{ matrix.image.name == 'resona-hub' }}
-          tags: ${{ matrix.image.name }}:ci
-
-      # Private German speech as MP3 from the baked Piper voice, in a read-only
-      # container as on Coolify; also no torch and 503 for engines not in the image.
-      - name: Smoke test (hub speech)
-        if: matrix.image.name == 'resona-hub'
-        run: scripts/smoke_hub_speech.sh resona-hub:ci

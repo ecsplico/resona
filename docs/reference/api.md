@@ -535,7 +535,7 @@ uses an installed one. Cloud providers need `private: false` and the organizatio
 | `input` | string | yes | Text to synthesise |
 | `model` | string | no | Provider model override |
 | `response_format` | string | no | `"mp3"` (default), `"opus"`, `"aac"`, `"flac"`, `"wav"`. Local engines write `mp3`, `wav` and `flac` and answer any other format as WAV (`Content-Type: audio/wav`) |
-| `speed` | float | no | Playback speed multiplier (engine-dependent) |
+| `speed` | float | no | Speed multiplier, 0.25–4.0 (else `422`) |
 | `engine` | string | no | Engine name (`"piper"`, `"openai"`, `"elevenlabs"`, `"deepgram"`, …); default: an installed private engine |
 | `voice` | string | no | Voice identifier (Piper: a voice id such as `de_DE-thorsten-medium`) |
 | `language` | string | no | Language hint; local engines pick their voice by it (Piper without it: German) |
@@ -553,6 +553,7 @@ error response; an engine error after it ends the body early and is logged on th
 | `400` | Unknown engine, an engine without TTS, or a cloud engine under `private: true` named explicitly |
 | `403` | `policy_denied`: a cloud engine without `cloud_enabled` |
 | `409` | No engine available for the request (e.g. `private: true` and no local engine installed) |
+| `422` | Invalid body, e.g. `speed` outside 0.25–4.0 |
 | `502` | The cloud provider answered with an error |
 | `503` | The engine is not available: a local engine that is not installed on the hub, a Piper voice that is not installed, or a cloud provider without its API key |
 

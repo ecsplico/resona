@@ -212,4 +212,4 @@ torch; install one with `just install-cli-kokoro` (or
 !!! note "`--private` and local TTS"
     Local engines are inherently private (no audio leaves the machine). Cloud
     providers are never private; if `--private` is set against the gateway and no
-    private TTS engine is configured, the request fails with `400 Bad Request`.
+    private TTS engine is installed there, the request fails with `409 Conflict`.

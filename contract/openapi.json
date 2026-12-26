@@ -1784,6 +1784,8 @@
           "speed": {
             "anyOf": [
               {
+                "maximum": 4.0,
+                "minimum": 0.25,
                 "type": "number"
               },
               {

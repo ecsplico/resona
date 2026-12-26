@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from decouple import config
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from resona_job_core import Candidate, JobResult, PolicyDenied, cloud_asr_endpoint_id
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
@@ -413,7 +413,9 @@ class SpeechRequest(BaseModel):
     input: str
     voice: str | None = None
     response_format: str = "mp3"
-    speed: float | None = None
+    # OpenAI's range. Piper stretches by 1/speed without a bound: 0.01 asked for
+    # minutes of audio and gigabytes of memory, a negative speed for noise.
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
     engine: str | None = None
     private: bool = True
     language: str | None = None

@@ -59,6 +59,7 @@ No variable is required; the defaults serve `https://resona-hub.ecsplico.de`.
 | `FASTWHISPER_BATCHED` / `FASTWHISPER_BATCH_SIZE` | `true` / `4` | Internal engine: batched inference pipeline |
 | `ENGINE_CPUS` | `3` | Internal engine: CPU limit (`cpus`) |
 | `ENGINE_MEM_LIMIT` | `3g` | Internal engine: memory limit (`mem_limit`) |
+| `PIPER_VOICES_DIR` | `/opt/piper-voices` | Hub: directory of the Piper voices for private speech. The default is the directory baked into the image; `/data/piper-voices` for voices added at runtime ([Private speech](#private-speech-piper)) |
 | `LOGLEVEL` | `info` | Uvicorn log level (hub and engine). Access lines never carry query strings |
 
 `RESONA_BOOTSTRAP_ORGANIZATION_ID` is needed only when an old pre-identity database with job rows is migrated. A fresh volume does not need it.
@@ -322,7 +323,7 @@ Without a new image (a voice for one host, not pinned):
 python -m piper.download_voices de_DE-thorsten-medium de_DE-kerstin-low --download-dir /data/piper-voices
 ```
 
-Then set `PIPER_VOICES_DIR=/data/piper-voices` on the hub in Coolify and redeploy. The variable replaces the image directory, so list every voice you need in the download (Thorsten included).
+Then set the Coolify variable `PIPER_VOICES_DIR=/data/piper-voices` and redeploy (the compose file passes it to the hub). The variable replaces the image directory, so list every voice you need in the download (Thorsten included).
 
 ## Logs
 
