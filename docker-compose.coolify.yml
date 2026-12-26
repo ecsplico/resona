@@ -15,8 +15,8 @@
 # The release workflow pushes ghcr.io/ecsplico/resona-hub and
 # ghcr.io/ecsplico/resona-engine-faster-whisper; bump the `image:` lines to the
 # digests from that release's release-manifest.json (docs/server/coolify.md).
-# Current hub: sha256:7a055ff4… = ghcr.io/ecsplico/resona-hub:0.2.9 (linux/amd64, release v0.2.9, commit 343f254).
-# Current engine: sha256:80e025a4… = ghcr.io/ecsplico/resona-engine-faster-whisper:0.2.9 (linux/amd64, release v0.2.9).
+# Current hub: sha256:4894ff8b… = ghcr.io/ecsplico/resona-hub:0.2.10 (linux/amd64, release v0.2.10, commit 49de614).
+# Current engine: sha256:80569f5d… = ghcr.io/ecsplico/resona-engine-faster-whisper:0.2.10 (linux/amd64, release v0.2.10).
 # The packages are private: the host pulls with a read:packages-only token (docs/server/coolify.md).
 #
 # No variable is required: defaults serve https://resona-hub.ecsplico.de.
@@ -41,7 +41,7 @@ x-hardening: &hardening
 services:
   hub:
     <<: *hardening
-    image: ghcr.io/ecsplico/resona-hub@sha256:7a055ff4a1dd73452907a778f53bbaeafb41704432bdaade73f229bdeeb8ffe3
+    image: ghcr.io/ecsplico/resona-hub@sha256:4894ff8bc28439c656ce9f83fedd1dd6e98c9294bebc132922b16dd0a86a1275
     restart: unless-stopped
     stop_grace_period: 30s
     expose: ['7000']
@@ -80,7 +80,7 @@ services:
 
   mcp:
     <<: *hardening
-    image: ghcr.io/ecsplico/resona-hub@sha256:7a055ff4a1dd73452907a778f53bbaeafb41704432bdaade73f229bdeeb8ffe3
+    image: ghcr.io/ecsplico/resona-hub@sha256:4894ff8bc28439c656ce9f83fedd1dd6e98c9294bebc132922b16dd0a86a1275
     command: ['resona-mcp', 'http', '--host', '0.0.0.0', '--port', '7010']
     restart: unless-stopped
     depends_on:
@@ -105,7 +105,7 @@ services:
   # cache volume and /tmp. The first start downloads the model into `hf-cache`.
   engine-faster-whisper:
     <<: *hardening
-    image: ghcr.io/ecsplico/resona-engine-faster-whisper@sha256:80e025a4da797d0557e38d5ac7f8f0f5a1b4c4aca6a1b3cab7877b235a705fff
+    image: ghcr.io/ecsplico/resona-engine-faster-whisper@sha256:80569f5d16cb05c52ea341d1c4c519a7e1bdce502d9b465b402654f9ad676570
     restart: unless-stopped
     expose: ['7001']
     networks: [default]
