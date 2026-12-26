@@ -759,6 +759,11 @@ export interface components {
             name: string;
             /** Private */
             private: boolean;
+            /**
+             * Turn Events
+             * @description A stream on this engine reports turns: the provider's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages when opened with `vad_events` / `utterance_end_ms`
+             */
+            turn_events: boolean;
         };
         /**
          * ListenPrerecordedResponse

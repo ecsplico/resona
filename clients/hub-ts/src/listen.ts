@@ -5,7 +5,8 @@
  *
  * Up: binary frames of raw `linear16` PCM (or the JSON audio frame `audioFrame` builds), then
  * `CLOSE_STREAM`. Down: `Results` (final, and interim with `interim_results`), `Error`, and one
- * closing `Metadata`.
+ * closing `Metadata`; on an engine with `turn_events` (`/v1/listen/engines`) also `SpeechStarted`
+ * (with `vad_events`) and `UtteranceEnd` (with `utterance_end_ms`).
  */
 
 /** Query parameters of `/v1/listen`. */
@@ -27,6 +28,16 @@ export interface ListenParams {
   sample_rate?: number;
   channels?: number;
   interim_results?: boolean;
+  /**
+   * Turn detection, passed to engines with `turn_events` (ignored by the others): `false`, `true`
+   * or the milliseconds of silence after which a final carries `speech_final: true`.
+   */
+  endpointing?: number | boolean;
+  /** Milliseconds without words after which `UtteranceEnd` arrives (needs `interim_results`). */
+  utterance_end_ms?: number;
+  /** `SpeechStarted` when speech begins. */
+  vad_events?: boolean;
+  smart_format?: boolean;
   /** Default `true`: cloud bridges are refused. */
   private?: boolean;
 }
@@ -43,6 +54,7 @@ export interface ListenResults {
   duration: number;
   start: number;
   is_final: boolean;
+  /** The engine's end of speech on engines with `turn_events`; else equal to `is_final`. */
   speech_final: boolean;
   channel: { alternatives: ListenAlternative[] };
 }
@@ -66,7 +78,36 @@ export interface ListenError {
   description: string;
 }
 
-export type ListenMessage = ListenResults | ListenMetadata | ListenError;
+/** Speech began (`vad_events`); forwarded unchanged from the engine. */
+export interface ListenSpeechStarted {
+  type: "SpeechStarted";
+  channel: number[];
+  /** Seconds since the stream started. */
+  timestamp: number;
+}
+
+/** The utterance ended: no words for `utterance_end_ms`; forwarded unchanged from the engine. */
+export interface ListenUtteranceEnd {
+  type: "UtteranceEnd";
+  channel: number[];
+  /** End of the last word, in seconds since the stream started. */
+  last_word_end: number;
+}
+
+export type ListenMessage =
+  | ListenResults
+  | ListenMetadata
+  | ListenError
+  | ListenSpeechStarted
+  | ListenUtteranceEnd;
+
+const MESSAGE_TYPES: Record<ListenMessage["type"], true> = {
+  Results: true,
+  Metadata: true,
+  Error: true,
+  SpeechStarted: true,
+  UtteranceEnd: true,
+};
 
 /** Ends the stream: the hub flushes the engine, sends the last `Results` and `Metadata`. */
 export const CLOSE_STREAM = JSON.stringify({ type: "CloseStream" });
@@ -97,7 +138,7 @@ export function parseListenMessage(data: string): ListenMessage | null {
   }
   if (message === null || typeof message !== "object" || !("type" in message)) return null;
   const { type } = message;
-  return type === "Results" || type === "Metadata" || type === "Error" ? (message as ListenMessage) : null;
+  return typeof type === "string" && Object.hasOwn(MESSAGE_TYPES, type) ? (message as ListenMessage) : null;
 }
 
 /** Float samples in [-1, 1] as little-endian 16-bit PCM (the `linear16` encoding). */

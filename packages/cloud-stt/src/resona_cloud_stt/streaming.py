@@ -5,7 +5,8 @@ adds the realtime path. :func:`open_stream` returns a provider session that:
 
 * ``await session.send_audio(pcm_bytes)`` — push 16-bit little-endian PCM,
 * ``await session.finish()`` — signal end-of-audio (flush/commit upstream),
-* ``async for t in session`` — yield :class:`StreamTranscript` updates,
+* ``async for t in session`` — yield :class:`StreamTranscript` updates and, for
+  providers in :data:`TURN_EVENT_PROVIDERS`, :class:`StreamEvent` turn events,
 * ``await session.close()`` — tear down the connection.
 
 Providers normalize their wire shapes to ``StreamTranscript`` so callers (the
@@ -21,6 +22,10 @@ from .registry import get_provider
 log = logging.getLogger(__name__)
 
 STREAMING_PROVIDERS: set[str] = {"deepgram", "elevenlabs"}
+# Providers whose stream reports turns: the provider's ``speech_final`` on finals and
+# ``SpeechStarted`` / ``UtteranceEnd`` events (when opened with ``vad_events`` /
+# ``utterance_end_ms`` in ``options``).
+TURN_EVENT_PROVIDERS: set[str] = {"deepgram"}
 
 
 @dataclass
@@ -29,15 +34,34 @@ class StreamTranscript:
 
     ``text`` is the provider's transcript for the current segment (cumulative
     within an utterance, not a delta); ``is_final`` marks a committed/finalized
-    segment vs an in-progress (interim) hypothesis.
+    segment vs an in-progress (interim) hypothesis. ``speech_final`` is the
+    provider's end-of-speech flag (Deepgram endpointing); None when the provider
+    does not report one.
     """
     text: str
     is_final: bool
+    speech_final: bool | None = None
+
+
+@dataclass
+class StreamEvent:
+    """A provider turn event (Deepgram ``SpeechStarted`` / ``UtteranceEnd``).
+
+    ``message`` is the provider's message as received, for callers that forward
+    it unchanged.
+    """
+    type: str
+    message: dict
 
 
 def supports_streaming(provider: str) -> bool:
     """True when ``provider`` has a realtime WebSocket STT API wired here."""
     return provider in STREAMING_PROVIDERS
+
+
+def supports_turn_events(provider: str) -> bool:
+    """True when ``provider``'s stream reports ``speech_final`` and turn events."""
+    return provider in TURN_EVENT_PROVIDERS
 
 
 async def open_stream(
@@ -56,6 +80,8 @@ async def open_stream(
     Returns a session object (see module docstring). Raises ``ValueError`` for a
     provider without a streaming API. ``keyterms`` bias recognition towards those
     terms (normalized and capped per provider, see ``keyterms.normalize_keyterms``).
+    ``options`` carries provider query options; Deepgram takes the turn-detection
+    options ``endpointing``, ``utterance_end_ms``, ``vad_events`` and ``smart_format``.
     """
     if not supports_streaming(provider):
         raise ValueError(f"provider '{provider}' does not support live streaming")

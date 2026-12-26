@@ -802,13 +802,19 @@
           "private": {
             "title": "Private",
             "type": "boolean"
+          },
+          "turn_events": {
+            "description": "A stream on this engine reports turns: the provider's `speech_final` on final `Results`, and `SpeechStarted` / `UtteranceEnd` messages when opened with `vad_events` / `utterance_end_ms`",
+            "title": "Turn Events",
+            "type": "boolean"
           }
         },
         "required": [
           "name",
           "kind",
           "private",
-          "models"
+          "models",
+          "turn_events"
         ],
         "title": "ListenEngineView",
         "type": "object"

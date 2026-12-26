@@ -547,7 +547,8 @@ Returns raw audio bytes with the appropriate `Content-Type` header.
 
 Deepgram's live streaming protocol; the Deepgram SDKs work against it with the hub URL and
 `Authorization: Token <org credential>` (also `Bearer`, `X-API-Key`, `?token=`/`?api_key=`).
-`GET /v1/listen/engines` lists the engines the organization can stream.
+`GET /v1/listen/engines` lists the engines the organization can stream; `turn_events: true` marks
+the ones that report turns (today the cloud engine `deepgram`; local engines `false`).
 
 | Query param | Behaviour |
 |-------------|-----------|
@@ -557,10 +558,22 @@ Deepgram's live streaming protocol; the Deepgram SDKs work against it with the h
 | `encoding`, `sample_rate`, `channels` | `encoding=linear16` (or `pcm_s16le`/`s16le`): raw PCM frames. No `encoding`: the first binary frame is sniffed; container audio (WebM, Ogg, WAV, MP4/M4A, FLAC, MP3 with ID3) is decoded by `ffmpeg` on the hub into mono linear16 at `sample_rate` (default 16000); without `ffmpeg` the hub sends an `Error` frame and closes with `1011` |
 | `keyterm` (repeatable) | Vocabulary hints, merged with the postprocess profile's `initial_prompt`: local engines get them as the Whisper `initial_prompt`, cloud providers as `keyterms` |
 | `interim_results` | Interim `Results` (`is_final: false`) |
+| `endpointing`, `utterance_end_ms`, `vad_events`, `smart_format` | Turn detection: passed to the provider of an engine with `turn_events` (`endpointing` = `true`/`false` or milliseconds of silence, `utterance_end_ms` = milliseconds > 0); ignored by local engines. Another value closes the socket with an `Error` frame and `1003` |
 | `profile`, `private` | Resona: postprocess profile for final transcripts; `private=false` allows cloud providers (needs `cloud_enabled`) |
-| `smart_format`, `punctuate`, `endpointing`, `vad_events`, `utterances`, `diarize`, `filler_words`, `mip_opt_out` | Accepted and ignored |
+| `punctuate`, `utterances`, `diarize`, `filler_words`, `mip_opt_out` | Accepted and ignored |
 
-Final `Results` carry `is_final: true` and `speech_final: true`, interim ones both `false`.
+Final `Results` carry `is_final: true` and `speech_final: true`, interim ones both `false`. On an
+engine with `turn_events`, `speech_final` is the provider's (end of speech after `endpointing`; a
+final that ends the speech without words is sent with an empty transcript when the stream was
+opened with a turn-detection param), and the provider's `SpeechStarted` (with `vad_events=true`)
+and `UtteranceEnd` (with `utterance_end_ms`) messages are forwarded unchanged:
+
+```json
+{"type": "SpeechStarted", "channel": [0], "timestamp": 0.24}
+{"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 2.08}
+```
+
+`private=true` (the default) never reaches a cloud engine, turn-detection params included.
 `CloseStream` (or `Finalize`) flushes the engine (after `ffmpeg` drained); the closing `Metadata`
 names the engine in `engine` and `model_info`.
 

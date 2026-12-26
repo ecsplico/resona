@@ -30,6 +30,25 @@ describe("listenUrl", () => {
     expect(listenUrl("http://localhost:7000", "t")).toBe("ws://localhost:7000/v1/listen?token=t");
   });
 
+  it("sets the turn-detection params", () => {
+    const url = new URL(
+      listenUrl("https://hub.example", "tok", {
+        endpointing: 700,
+        utterance_end_ms: 1200,
+        vad_events: true,
+        smart_format: true,
+        interim_results: true,
+      }),
+    );
+    expect(url.searchParams.get("endpointing")).toBe("700");
+    expect(url.searchParams.get("utterance_end_ms")).toBe("1200");
+    expect(url.searchParams.get("vad_events")).toBe("true");
+    expect(url.searchParams.get("smart_format")).toBe("true");
+    expect(new URL(listenUrl("https://hub.example", "tok", { endpointing: false })).searchParams.get("endpointing")).toBe(
+      "false",
+    );
+  });
+
   it("repeats keyterm once per term", () => {
     const url = new URL(listenUrl("https://hub.example", "tok", { keyterm: ["Olanzapin", "Lithium"], detect_language: true }));
     expect(url.searchParams.getAll("keyterm")).toEqual(["Olanzapin", "Lithium"]);
@@ -46,6 +65,16 @@ describe("parseListenMessage", () => {
     });
     expect(parseListenMessage('{"type":"Metadata","request_id":"r"}')?.type).toBe("Metadata");
     expect(parseListenMessage('{"type":"KeepAlive"}')).toBeNull();
+  });
+
+  it("returns the turn events SpeechStarted and UtteranceEnd", () => {
+    const started = { type: "SpeechStarted", channel: [0], timestamp: 0.24 };
+    const ended = { type: "UtteranceEnd", channel: [0, 1], last_word_end: 2.08 };
+    const parsedStart = parseListenMessage(JSON.stringify(started));
+    const parsedEnd = parseListenMessage(JSON.stringify(ended));
+    expect(parsedStart).toEqual(started);
+    expect(parsedEnd).toEqual(ended);
+    if (parsedEnd?.type === "UtteranceEnd") expect(parsedEnd.last_word_end).toBe(2.08);
     expect(parseListenMessage("not json")).toBeNull();
   });
 });
