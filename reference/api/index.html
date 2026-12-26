@@ -3952,7 +3952,7 @@ profile); an empty list → <code>422 no_candidates</code>. The result is a <cod
 <h4 id="list-engines">List engines<a class="headerlink" href="#list-engines" title="Permanent link">&para;</a></h4>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>GET /v1/engines
 </code></pre></div>
-<p>Returns the engines the caller's organization can use. Nothing is probed over the network. An audio/document engine appears when a candidate tuple of one of the organization's execution profiles is both approved for and reported as tested (prepared) by at least one approved, unrevoked worker of the organization. Cloud ASR candidates (deepgram, openai, elevenlabs) appear only when the organization has <code>cloud_enabled=true</code> and an approved <code>cloud-asr:&lt;provider&gt;</code> endpoint, and only through a non-private worker. Synchronous TTS engines of <code>POST /v1/audio/speech</code> follow the same cloud rule.</p>
+<p>Returns the engines the caller's organization can use. Nothing is probed over the network. An audio/document engine appears when a candidate tuple of one of the organization's execution profiles is both approved for and reported as tested (prepared) by at least one approved, unrevoked worker of the organization. Cloud ASR candidates (deepgram, openai, elevenlabs) appear only when the organization has <code>cloud_enabled=true</code> and an approved <code>cloud-asr:&lt;provider&gt;</code> endpoint, and only through a non-private worker. Synchronous TTS engines of <code>POST /v1/audio/speech</code>: the local engines installed in the hub (Piper in the hub image; always private, listed without <code>cloud_enabled</code>) and the cloud providers, under the same cloud rule.</p>
 <p>Response:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="p">{</span>
 <a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span><span class="nt">&quot;engines&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
@@ -4193,7 +4193,10 @@ then waits up to <code>RESONA_SYNC_WAIT_SECONDS</code> (default <code>60</code>)
 <div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>POST /v1/audio/speech
 <a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>Content-Type: application/json
 </code></pre></div>
-<p>OpenAI-compatible text-to-speech. Only cloud engines support TTS; requesting a local-only engine returns <code>400</code>.</p>
+<p>OpenAI-compatible text-to-speech with a local engine on the hub (Piper in the hub image) or a cloud
+provider. <code>private: true</code> (the default) admits local engines only; a request without <code>engine</code> then
+uses an installed one. Cloud providers need <code>private: false</code> and the organization's <code>cloud_enabled</code>
+(else <code>403 policy_denied</code>).</p>
 <table>
 <thead>
 <tr>
@@ -4217,43 +4220,83 @@ then waits up to <code>RESONA_SYNC_WAIT_SECONDS</code> (default <code>60</code>)
 <td>Provider model override</td>
 </tr>
 <tr>
-<td><code>voice</code></td>
-<td>string</td>
-<td>no</td>
-<td>Voice identifier</td>
-</tr>
-<tr>
 <td><code>response_format</code></td>
 <td>string</td>
 <td>no</td>
-<td><code>"mp3"</code> (default), <code>"opus"</code>, <code>"aac"</code>, <code>"flac"</code>, <code>"wav"</code></td>
+<td><code>"mp3"</code> (default), <code>"opus"</code>, <code>"aac"</code>, <code>"flac"</code>, <code>"wav"</code>. Local engines write <code>mp3</code>, <code>wav</code> and <code>flac</code> and answer any other format as WAV (<code>Content-Type: audio/wav</code>)</td>
 </tr>
 <tr>
 <td><code>speed</code></td>
 <td>float</td>
 <td>no</td>
-<td>Playback speed multiplier (provider-dependent)</td>
+<td>Speed multiplier; local engines 0.25–4.0 (else <code>422</code>), cloud providers apply their own range</td>
 </tr>
 <tr>
 <td><code>engine</code></td>
 <td>string</td>
 <td>no</td>
-<td>Engine name (<code>"openai"</code>, <code>"elevenlabs"</code>, <code>"deepgram"</code>)</td>
+<td>Engine name (<code>"piper"</code>, <code>"openai"</code>, <code>"elevenlabs"</code>, <code>"deepgram"</code>, …); default: an installed private engine</td>
+</tr>
+<tr>
+<td><code>voice</code></td>
+<td>string</td>
+<td>no</td>
+<td>Voice identifier (Piper: a voice id such as <code>de_DE-thorsten-medium</code>)</td>
+</tr>
+<tr>
+<td><code>language</code></td>
+<td>string</td>
+<td>no</td>
+<td>Language hint; local engines pick their voice by it (Piper without it: German)</td>
 </tr>
 <tr>
 <td><code>private</code></td>
 <td>bool</td>
 <td>no</td>
-<td>Always <code>false</code> for TTS (cloud only)</td>
+<td><code>true</code> (default): local engines only; <code>false</code> also allows cloud providers</td>
 </tr>
 </tbody>
 </table>
 <p>Returns raw audio bytes with the appropriate <code>Content-Type</code> header. Engines that can stream
 (ElevenLabs, the local engines Piper and Kokoro) send the audio while it is synthesized, so the
 body may arrive chunked (<code>Transfer-Encoding: chunked</code>, no <code>Content-Length</code>); a local engine
-streams a WAV whose header sizes are <code>0xFFFFFFFF</code> (length unknown). Other engines send the
-complete audio. An error before the first audio byte is a normal error response; an engine
-error after it ends the body early and is logged on the hub.</p>
+streams <code>wav</code> with header sizes <code>0xFFFFFFFF</code> (length unknown) or <code>mp3</code> per sentence; <code>flac</code> is sent
+complete. Other engines send the complete audio. An error before the first audio byte is a normal
+error response; an engine error after it ends the body early and is logged on the hub.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>400</code></td>
+<td>Unknown engine, an engine without TTS, or a cloud engine under <code>private: true</code> named explicitly</td>
+</tr>
+<tr>
+<td><code>403</code></td>
+<td><code>policy_denied</code>: a cloud engine without <code>cloud_enabled</code></td>
+</tr>
+<tr>
+<td><code>409</code></td>
+<td>No engine available for the request (e.g. <code>private: true</code> and no local engine installed)</td>
+</tr>
+<tr>
+<td><code>422</code></td>
+<td>Invalid body, or <code>speed</code> outside 0.25–4.0 for a local engine (<code>detail[].loc</code> <code>["body", "speed"]</code>)</td>
+</tr>
+<tr>
+<td><code>502</code></td>
+<td>The cloud provider answered with an error</td>
+</tr>
+<tr>
+<td><code>503</code></td>
+<td>The engine is not available: a local engine that is not installed on the hub, a Piper voice that is not installed, or a cloud provider without its API key</td>
+</tr>
+</tbody>
+</table>
 <hr />
 <h3 id="deepgram-compatible-listen">Deepgram-compatible listen<a class="headerlink" href="#deepgram-compatible-listen" title="Permanent link">&para;</a></h3>
 <h4 id="live-ws-v1listen">Live: <code>WS /v1/listen</code><a class="headerlink" href="#live-ws-v1listen" title="Permanent link">&para;</a></h4>

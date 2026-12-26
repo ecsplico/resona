@@ -3145,46 +3145,57 @@ format.</p>
 <tr>
 <td><code>engine</code></td>
 <td>string</td>
-<td>(gateway default)</td>
+<td>an installed private engine</td>
 <td>Engine name</td>
 </tr>
 <tr>
 <td><code>voice</code></td>
 <td>string</td>
-<td><code>alloy</code></td>
+<td>(engine default)</td>
 <td>Voice name</td>
+</tr>
+<tr>
+<td><code>language</code></td>
+<td>string</td>
+<td>(engine default)</td>
+<td>Language hint; local engines pick their voice by it</td>
 </tr>
 <tr>
 <td><code>model</code></td>
 <td>string</td>
-<td><code>tts-1</code></td>
+<td>(provider default)</td>
 <td>TTS model</td>
 </tr>
 <tr>
 <td><code>response_format</code></td>
 <td>string</td>
 <td><code>mp3</code></td>
-<td>Audio format</td>
+<td>Audio format; local engines write <code>mp3</code>, <code>wav</code>, <code>flac</code> and answer others as WAV</td>
 </tr>
 <tr>
 <td><code>speed</code></td>
 <td>float</td>
-<td><code>1.0</code></td>
+<td>(engine default)</td>
 <td>Speed multiplier</td>
 </tr>
 <tr>
 <td><code>private</code></td>
 <td>bool</td>
-<td><code>false</code></td>
-<td>Require a private engine</td>
+<td><code>true</code></td>
+<td>Local engines only; <code>false</code> also allows cloud providers</td>
 </tr>
 </tbody>
 </table>
+<p>The hub image ships one local engine, Piper with the German voice <code>de_DE-thorsten-medium</code>, so a
+private request without <code>engine</code> is answered by Piper. A local engine that is not installed on the
+hub answers <code>503</code>. Where the hub keeps its voices and how to add one:
+<a href="../../server/coolify/#private-speech-piper">Coolify deployment</a>.</p>
 <p><strong>Example</strong></p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>curl<span class="w"> </span>http://localhost:7000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;input&quot;: &quot;Hello world&quot;, &quot;engine&quot;: &quot;openai&quot;, &quot;voice&quot;: &quot;nova&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--output<span class="w"> </span>speech.mp3
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Authorization: Bearer </span><span class="nv">$RESONA_API_KEY</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;input&quot;: &quot;Guten Tag.&quot;, &quot;private&quot;: true, &quot;response_format&quot;: &quot;mp3&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span>--output<span class="w"> </span>speech.mp3
 </code></pre></div>
 <p>The response is a binary audio stream; engines that can stream (ElevenLabs, local Piper and
 Kokoro) send it chunked while it is synthesized, so playback can start before the whole text
@@ -3200,7 +3211,8 @@ an in-process engine from <code>resona-tts-local</code>.</p>
   CPU-realtime, cross-platform. It ships as a base dependency of <code>resona-cli</code>, so
   offline synthesis works with no extra install.</li>
 <li>Voices are downloaded on first use into <code>PIPER_VOICES_DIR</code> (default
-  <code>&lt;model cache&gt;/piper</code>). The default voice is German
+  <code>&lt;model cache&gt;/piper</code>); with <code>PIPER_DOWNLOAD_VOICES=false</code> only voices already
+  there are used (the hub image). The default voice is German
   (<code>de_DE-thorsten-medium</code>); <code>--language</code> selects a per-language default, and an
   explicit <code>--voice &lt;piper-id&gt;</code> (e.g. <code>de_DE-kerstin-low</code>) overrides it.</li>
 <li>Offline output is always <strong>WAV</strong> (a non-<code>wav</code> <code>--format</code> is ignored with a
@@ -3217,7 +3229,7 @@ torch; install one with <code>just install-cli-kokoro</code> (or
 <p class="admonition-title"><code>--private</code> and local TTS</p>
 <p>Local engines are inherently private (no audio leaves the machine). Cloud
 providers are never private; if <code>--private</code> is set against the gateway and no
-private TTS engine is configured, the request fails with <code>400 Bad Request</code>.</p>
+private TTS engine is installed there, the request fails with <code>409 Conflict</code>.</p>
 </div>
 
 

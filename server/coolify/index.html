@@ -1464,6 +1464,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#private-speech-piper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Private speech (Piper)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Private speech (Piper)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#add-a-voice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add a voice
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#logs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3059,6 +3087,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#private-speech-piper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Private speech (Piper)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Private speech (Piper)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#add-a-voice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add a voice
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#logs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3246,6 +3302,11 @@
 <td><code>ENGINE_MEM_LIMIT</code></td>
 <td><code>3g</code></td>
 <td>Internal engine: memory limit (<code>mem_limit</code>)</td>
+</tr>
+<tr>
+<td><code>PIPER_VOICES_DIR</code></td>
+<td><code>/opt/piper-voices</code></td>
+<td>Hub: directory of the Piper voices for private speech. The default is the directory baked into the image; <code>/data/piper-voices</code> for voices added at runtime (<a href="#private-speech-piper">Private speech</a>)</td>
 </tr>
 <tr>
 <td><code>LOGLEVEL</code></td>
@@ -3472,6 +3533,24 @@
 <a id="__codelineno-12-21" name="__codelineno-12-21" href="#__codelineno-12-21"></a>docker<span class="w"> </span>volume<span class="w"> </span>rm<span class="w"> </span>hub-backup-drill<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>rm<span class="w"> </span>-rf<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$T</span><span class="s2">&quot;</span>
 </code></pre></div>
 <p>Step 3 ends with <code>backup finished</code>; step 4 prints <code>restore complete</code> and <code>credentials_revoked: 1</code>. For a drill against the real repository, restore the latest snapshot on a machine that is not the production host (first block of this section) and run step 4 on its <code>dumps/hub-jjobs.sqlite</code>.</p>
+<h2 id="private-speech-piper">Private speech (Piper)<a class="headerlink" href="#private-speech-piper" title="Permanent link">&para;</a></h2>
+<p><code>POST /v1/audio/speech</code> with <code>private: true</code> (the default) runs Piper inside the hub container: ONNX on the CPU, no torch, no network. Piper is the only local TTS engine in the image; <code>GET /v1/engines</code> lists it with <code>job_kind: "speech"</code>, <code>kind: "local-tts"</code>, <code>private: true</code>, without <code>cloud_enabled</code>. A request without <code>engine</code> uses it; <code>engine</code> naming a local engine that is not installed (<code>chatterbox</code>, <code>kokoro</code>, <code>qwen</code>, …) answers <code>503</code>. Formats: <code>mp3</code> (the default, constant bitrate), <code>wav</code> and <code>flac</code>; other formats are answered as WAV (see the <code>Content-Type</code>). Without <code>language</code> the German voice speaks.</p>
+<ul>
+<li><strong>Where the voices live.</strong> The image build downloads the voices listed in <code>packages/api/docker/piper-voices.json</code> into <code>/opt/piper-voices</code> (<code>PIPER_VOICES_DIR</code>): one pinned revision of <a href="https://huggingface.co/rhasspy/piper-voices">rhasspy/piper-voices</a> and a SHA-256 per file, checked at build time. The image ships <code>de_DE-thorsten-medium</code>. <code>PIPER_DOWNLOAD_VOICES=false</code> is set in the image: the container filesystem is read-only, so a missing voice is not fetched but answered with <code>503</code> naming the voice.</li>
+<li><strong>Voice per request.</strong> <code>voice</code> takes a Piper voice id (<code>de_DE-thorsten-medium</code>). Without <code>voice</code>, <code>language</code> picks the per-language default (<code>de</code> → <code>de_DE-thorsten-medium</code>, <code>en</code> → <code>en_US-lessac-medium</code>, …); those voices must be installed too.</li>
+<li><strong>Resources.</strong> Piper loads a voice on first use (about 65 MB per medium voice, kept in memory) and synthesizes faster than real time on one CPU core. No limits are set on the hub service for it.</li>
+</ul>
+<h3 id="add-a-voice">Add a voice<a class="headerlink" href="#add-a-voice" title="Permanent link">&para;</a></h3>
+<p>In the image (preferred; the voice is pinned and reviewed like code):</p>
+<ol>
+<li>Look up the voice in <a href="https://huggingface.co/rhasspy/piper-voices/blob/main/voices.json">voices.json</a> and the SHA-256 of its <code>.onnx</code> and <code>.onnx.json</code> at the revision in <code>piper-voices.json</code> (<code>curl -sL https://huggingface.co/rhasspy/piper-voices/resolve/&lt;revision&gt;/&lt;path&gt; | shasum -a 256</code>). A newer voice may need a newer <code>revision</code>; then re-check the hashes of every listed voice.</li>
+<li>Add <code>"&lt;voice id&gt;": {"onnx_sha256": "…", "json_sha256": "…"}</code> under <code>voices</code>, merge, and roll out the next release image (<a href="#image">Image</a>).</li>
+</ol>
+<p>Without a new image (a voice for one host, not pinned):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># in the hub container; /data is the only writable volume</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>python<span class="w"> </span>-m<span class="w"> </span>piper.download_voices<span class="w"> </span>de_DE-thorsten-medium<span class="w"> </span>de_DE-kerstin-low<span class="w"> </span>--download-dir<span class="w"> </span>/data/piper-voices
+</code></pre></div>
+<p>Then set the Coolify variable <code>PIPER_VOICES_DIR=/data/piper-voices</code> and redeploy (the compose file passes it to the hub). The variable replaces the image directory, so list every voice you need in the download (Thorsten included).</p>
 <h2 id="logs">Logs<a class="headerlink" href="#logs" title="Permanent link">&para;</a></h2>
 <p>The hub and MCP containers log request lines without query strings, plus counts from the maintenance loop. They never log transcripts, Markdown, original filenames or tokens. Reading the container logs through the Coolify API or CLI (<code>coolify app logs</code>) needs a Coolify token with the <code>read:sensitive</code> ability.</p>
 <h2 id="cpu-fallback">CPU fallback<a class="headerlink" href="#cpu-fallback" title="Permanent link">&para;</a></h2>
@@ -3484,15 +3563,15 @@
 <p>Once per organization:</p>
 <ol>
 <li><strong>Settings</strong> (<code>resona settings get</code> → edit → <code>resona settings set --file</code>): <code>cloud_enabled: true</code>, an endpoint <code>{"id": "cloud-asr:deepgram", "kind": "cloud_asr", "model": "nova-3"}</code> (optionally <code>worker_id</code> of the cloud worker, to pin it there), and an execution profile
-   <div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nt">&quot;cloud-deepgram&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;audio&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;engine&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;deepgram&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nova-3&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;accelerator&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;external&quot;</span><span class="p">}],</span><span class="w"> </span><span class="nt">&quot;document&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]}</span>
+   <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">&quot;cloud-deepgram&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;audio&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">&quot;engine&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;deepgram&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;model&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;nova-3&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;accelerator&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;external&quot;</span><span class="p">}],</span><span class="w"> </span><span class="nt">&quot;document&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]}</span>
 </code></pre></div>
    Cloud ASR candidates always run on accelerator <code>external</code> (platform <code>cloud</code>).</li>
 <li><strong>Enroll</strong> in the hub container: <code>resona-admin worker enroll cloud-1 --organization &lt;org&gt; --token-sha256 &lt;hex&gt;</code>; put the token file (0600, UID 1000) on the worker host.</li>
 <li><strong>Prepare</strong> with the settings body as <code>--settings-file</code> (see the compose header). This makes one real Deepgram call on the packaged German fixtures; with diarization it only checks that Deepgram returns attributed speaker sections, its quality is measured on the corpus in step 5.</li>
 <li><strong>Approve</strong> non-private: <code>resona-worker capabilities caps.json &gt; approve.json</code>, then <code>resona-admin worker approve &lt;worker-id&gt; --non-private --capabilities-file approve.json</code>. Start the worker (<code>up -d</code>).</li>
 <li><strong>Evaluate and promote</strong> the audio fixtures as non-private evaluation jobs:
-   <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>resona<span class="w"> </span><span class="nb">eval</span><span class="w"> </span>--profile<span class="w"> </span>cloud-deepgram<span class="w"> </span>--remote<span class="w"> </span>--allow-cloud<span class="w"> </span>--kind<span class="w"> </span>audio<span class="w"> </span>--output-dir<span class="w"> </span>/tmp/eval-cloud
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>resona<span class="w"> </span><span class="nb">eval</span><span class="w"> </span>promote<span class="w"> </span>&lt;evaluation-id&gt;<span class="w"> </span>--report<span class="w"> </span>/tmp/eval-cloud/report.json
+   <div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>resona<span class="w"> </span><span class="nb">eval</span><span class="w"> </span>--profile<span class="w"> </span>cloud-deepgram<span class="w"> </span>--remote<span class="w"> </span>--allow-cloud<span class="w"> </span>--kind<span class="w"> </span>audio<span class="w"> </span>--output-dir<span class="w"> </span>/tmp/eval-cloud
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>resona<span class="w"> </span><span class="nb">eval</span><span class="w"> </span>promote<span class="w"> </span>&lt;evaluation-id&gt;<span class="w"> </span>--report<span class="w"> </span>/tmp/eval-cloud/report.json
 </code></pre></div></li>
 </ol>
 <p>Then <code>resona transcribe memo.m4a --execution-profile cloud-deepgram --allow-cloud [--diarize]</code> (or <code>private: false</code> on <code>POST /v1/jobs</code>) runs on Deepgram. Set <code>default_execution_profile</code> to it only if every client of the organization may send audio to Deepgram.</p>
