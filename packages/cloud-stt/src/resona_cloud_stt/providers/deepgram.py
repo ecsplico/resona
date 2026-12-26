@@ -11,7 +11,7 @@ import httpx
 from ..errors import ProviderHTTPError
 from ..keyterms import normalize_keyterms
 from ..registry import DEFAULT_MODELS
-from ..streaming import StreamTranscript
+from ..streaming import StreamEvent, StreamTranscript
 from ..types import TranscriptionResult
 
 log = logging.getLogger(__name__)
@@ -20,6 +20,10 @@ _URL = "https://api.deepgram.com/v1/listen"
 _WS_URL = "wss://api.deepgram.com/v1/listen"
 _TIMEOUT = 600.0
 _OPTION_KEYS = {"smart_format", "diarize", "punctuate", "numerals", "utterances"}
+# Live-only options: turn detection (end of speech, utterance end, VAD events).
+_STREAM_OPTION_KEYS = _OPTION_KEYS | {"endpointing", "utterance_end_ms", "vad_events"}
+# Live messages forwarded as turn events.
+_TURN_EVENTS = {"SpeechStarted", "UtteranceEnd"}
 
 
 def _qval(value) -> str:
@@ -29,13 +33,13 @@ def _qval(value) -> str:
     return str(value)
 
 
-def _filter_options(options: dict | None) -> dict:
-    """Keep only whitelisted keys; warn and drop the rest."""
+def _filter_options(options: dict | None, allowed: set[str] = _OPTION_KEYS) -> dict:
+    """Keep only ``allowed`` keys; warn and drop the rest."""
     if not options:
         return {}
     kept: dict = {}
     for key, value in options.items():
-        if key in _OPTION_KEYS:
+        if key in allowed:
             kept[key] = value
         else:
             log.warning("deepgram: dropping unknown option '%s'", key)
@@ -159,7 +163,7 @@ async def open_stream(
     }
     if language:
         params["language"] = language
-    for key, value in _filter_options(options).items():
+    for key, value in _filter_options(options, _STREAM_OPTION_KEYS).items():
         params[key] = _qval(value)
     _add_keyterms(params, model, keyterms)
 
@@ -204,8 +208,21 @@ class _DeepgramStream:
                 msg = json.loads(raw)
             except (TypeError, ValueError):
                 continue
-            if msg.get("type") != "Results":
-                continue  # Metadata / UtteranceEnd / SpeechStarted ignored
-            alternatives = msg.get("channel", {}).get("alternatives") or []
-            text = alternatives[0].get("transcript", "") if alternatives else ""
-            yield StreamTranscript(text=text, is_final=bool(msg.get("is_final")))
+            item = _stream_item(msg)
+            if item is not None:
+                yield item
+
+
+def _stream_item(msg: dict) -> StreamTranscript | StreamEvent | None:
+    """A live message as a transcript or turn event; None for anything else (Metadata)."""
+    mtype = msg.get("type")
+    if mtype in _TURN_EVENTS:
+        return StreamEvent(type=mtype, message=msg)
+    if mtype != "Results":
+        return None
+    alternatives = msg.get("channel", {}).get("alternatives") or []
+    text = alternatives[0].get("transcript", "") if alternatives else ""
+    return StreamTranscript(
+        text=text, is_final=bool(msg.get("is_final")),
+        speech_final=bool(msg.get("speech_final")),
+    )

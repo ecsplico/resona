@@ -423,7 +423,8 @@ def test_listen_engines_lists_available_local_as_default(fresh_org, client_heade
     r = _listen_client().get("/v1/listen/engines", headers=client_headers(fresh_org))
     assert r.status_code == 200
     assert r.json() == {
-        "engines": [{"name": "faster-whisper", "kind": "local", "private": True, "models": ["large-v3"]}],
+        "engines": [{"name": "faster-whisper", "kind": "local", "private": True, "models": ["large-v3"],
+                     "turn_events": False}],
         "default": "faster-whisper",
     }
 
@@ -453,7 +454,8 @@ def test_listen_engines_deepgram_needs_cloud_and_approved_endpoint(
     endpoint = Endpoint(id="cloud-asr:deepgram", kind="cloud_asr", model="nova-3")
     store_settings(fresh_org, endpoints=[endpoint.model_dump(mode="json")])
     body = client.get("/v1/listen/engines", headers=headers).json()
-    assert body["engines"] == [{"name": "deepgram", "kind": "cloud", "private": False, "models": ["nova-3"]}]
+    assert body["engines"] == [{"name": "deepgram", "kind": "cloud", "private": False, "models": ["nova-3"],
+                                "turn_events": True}]
     assert body["default"] is None
 
 
@@ -586,6 +588,23 @@ def test_listen_accepts_deepgram_params_and_passes_keyterms(local_listen):
     final = next(m for m in messages if m["type"] == "Results")
     assert final["is_final"] is True and final["speech_final"] is True
     assert messages[-1]["type"] == "Metadata" and messages[-1]["engine"] == "faster-whisper"
+
+
+@pytest.mark.parametrize("param", ["endpointing=soon", "utterance_end_ms=0"])
+def test_listen_local_engine_ignores_invalid_turn_values(local_listen, param):
+    """Local engines never used these params: a value Deepgram would refuse still streams."""
+    from starlette.websockets import WebSocketDisconnect
+
+    client, fake_ws, _ = local_listen
+    with client.websocket_connect(f"/v1/listen?encoding=linear16&{param}") as ws:
+        ws.send_bytes(b"\x00\x01" * 160)
+        ws.send_text(json.dumps({"type": "CloseStream"}))
+        messages = _until_metadata(ws)
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            ws.receive_json()
+    assert [m["type"] for m in messages] == ["Results", "Metadata"]
+    assert messages[0]["channel"]["alternatives"][0]["transcript"] == "hallo"
+    assert excinfo.value.code == 1000
 
 
 def test_listen_model_selects_an_engine_the_org_can_stream(local_listen):
@@ -727,3 +746,218 @@ def test_listen_undecodable_container_reports_an_error(local_listen):
         messages = _until_metadata(ws)
     # ffmpeg produces no audio; the stream still ends cleanly with Metadata after the drain.
     assert messages[-1]["type"] in ("Metadata", "Error")
+
+
+# ── Turn detection on the cloud path (endpointing, UtteranceEnd, SpeechStarted) ─
+
+SPEECH_STARTED = {"type": "SpeechStarted", "channel": [0], "timestamp": 0.24}
+UTTERANCE_END = {"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 2.08}
+
+
+def _provider_results(text: str, *, is_final: bool, speech_final: bool) -> dict:
+    return {"type": "Results", "is_final": is_final, "speech_final": speech_final,
+            "channel": {"alternatives": [{"transcript": text, "confidence": 0.9}]}}
+
+
+class _FakeDeepgramSocket:
+    """Stands in for Deepgram's live socket: records what is sent and, after
+    ``CloseStream``, replays the scripted provider messages."""
+
+    def __init__(self, script):
+        self.script = [json.dumps(m) for m in script]
+        self.sent = []
+        self._closing = asyncio.Event()
+
+    async def send(self, msg):
+        self.sent.append(msg)
+        if isinstance(msg, str) and json.loads(msg).get("type") == "CloseStream":
+            self._closing.set()
+
+    async def close(self):
+        self._closing.set()
+
+    def __aiter__(self):
+        return self._replay()
+
+    async def _replay(self):
+        await self._closing.wait()
+        for msg in self.script:
+            yield msg
+
+
+@pytest.fixture
+def deepgram_socket(monkeypatch):
+    """Real Deepgram provider session over a fake provider socket that records the
+    URL it was opened with. ``deepgram_socket(script)`` -> (app, socket, opened)."""
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setattr(reg, "resolve", lambda *a, **k: reg.EngineInfo(
+        name="deepgram", kind="cloud", capabilities=["stt"],
+        private=False, available=True, models=["nova-3"], provider="deepgram",
+    ))
+    monkeypatch.setattr(reg, "cloud_api_key", lambda p: "key")
+    opened: dict = {}
+
+    def make(script):
+        socket = _FakeDeepgramSocket(script)
+
+        async def fake_connect(url, **kw):
+            opened["query"] = parse_qs(urlsplit(url).query)
+            return socket
+
+        monkeypatch.setattr("websockets.connect", fake_connect)
+        app = FastAPI()
+        app.include_router(sr.router)
+        return app, socket, opened
+    return make
+
+
+def test_listen_cloud_turn_detection_reaches_provider_and_events_come_back(
+    deepgram_socket, cloud_org, client_headers,
+):
+    app, socket, opened = deepgram_socket([
+        SPEECH_STARTED,
+        _provider_results("gu", is_final=False, speech_final=False),
+        _provider_results("guten", is_final=True, speech_final=False),
+        _provider_results("tag", is_final=True, speech_final=True),
+        _provider_results("", is_final=True, speech_final=True),
+        UTTERANCE_END,
+    ])
+    query = ("engine=deepgram&encoding=linear16&private=false&endpointing=700"
+             "&utterance_end_ms=1200&vad_events=true&interim_results=true&smart_format=true")
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?{query}") as ws:
+            ws.send_bytes(b"\x00\x01" * 160)
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            messages = _until_metadata(ws)
+
+    q = opened["query"]
+    assert (q["endpointing"], q["utterance_end_ms"], q["vad_events"], q["interim_results"],
+            q["smart_format"]) == (["700"], ["1200"], ["true"], ["true"], ["true"])
+    assert socket.sent[0] == b"\x00\x01" * 160
+    turn = [
+        m if m["type"] != "Results" else
+        (m["channel"]["alternatives"][0]["transcript"], m["is_final"], m["speech_final"])
+        for m in messages[:-1]
+    ]
+    assert turn == [
+        SPEECH_STARTED,
+        ("gu", False, False),
+        ("guten", True, False),
+        ("tag", True, True),
+        ("", True, True),  # the end of the turn reaches the client even without words
+        UTTERANCE_END,
+    ]
+    assert messages[-1]["type"] == "Metadata"
+
+
+def test_listen_cloud_without_turn_params_opens_stream_as_before(
+    monkeypatch, cloud_org, client_headers,
+):
+    app, _session, captured = _cloud_app(monkeypatch, "deepgram", [])
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect("/v1/listen?engine=deepgram&encoding=linear16&private=false") as ws:
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            _until_metadata(ws)
+    assert captured["kw"].get("options") is None
+
+
+@pytest.mark.parametrize("extra", ["", "&smart_format=true"])
+def test_listen_cloud_finals_without_turn_params_behave_as_before(
+    monkeypatch, cloud_org, client_headers, extra,
+):
+    """Deepgram endpoints by default; without a turn param every final still ends the
+    speech and empty finals stay dropped, so no client waits for a turn end it never gets."""
+    from resona_cloud_stt.streaming import StreamTranscript
+    app, _session, _ = _cloud_app(monkeypatch, "deepgram", [
+        StreamTranscript("guten tag", True, speech_final=False),
+        StreamTranscript("", True, speech_final=True),
+    ])
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        url = f"/v1/listen?engine=deepgram&encoding=linear16&private=false{extra}"
+        with c.websocket_connect(url) as ws:
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            messages = _until_metadata(ws)
+    results = [m for m in messages if m["type"] == "Results"]
+    assert [(m["channel"]["alternatives"][0]["transcript"], m["speech_final"]) for m in results] == [
+        ("guten tag", True),
+    ]
+
+
+def test_listen_private_turn_detection_never_reaches_cloud(monkeypatch, cloud_org, client_headers):
+    app, session, captured = _cloud_app(monkeypatch, "deepgram", [])
+    query = "engine=deepgram&encoding=linear16&endpointing=700&utterance_end_ms=1200&vad_events=true"
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?{query}") as ws:
+            msg = ws.receive_json()
+    assert msg["type"] == "Error" and msg["description"].startswith("policy_denied: ")
+    assert "provider" not in captured
+    assert not session.sent
+
+
+@pytest.mark.parametrize("param", [
+    "endpointing=soon", "endpointing=-1", "utterance_end_ms=0", "utterance_end_ms=1.5s",
+])
+def test_listen_rejects_invalid_turn_detection(monkeypatch, cloud_org, client_headers, param):
+    from starlette.websockets import WebSocketDisconnect
+
+    app, _session, captured = _cloud_app(monkeypatch, "deepgram", [])
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?engine=deepgram&encoding=linear16&private=false&{param}") as ws:
+            msg = ws.receive_json()
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                ws.receive_json()
+    assert msg["type"] == "Error" and param.split("=")[0] in msg["description"]
+    assert excinfo.value.code == 1003
+    assert "provider" not in captured
+
+
+def test_listen_elevenlabs_ignores_turn_values(monkeypatch, cloud_org, client_headers):
+    """A provider without turn events never gets the params, so their values are not checked."""
+    from resona_cloud_stt.streaming import StreamTranscript
+
+    app, _session, captured = _cloud_app(monkeypatch, "elevenlabs", [StreamTranscript("hallo", True)])
+    query = "engine=elevenlabs&encoding=linear16&private=false&endpointing=soon&vad_events=true"
+    with TestClient(app) as c:
+        c.headers.update(client_headers(cloud_org))
+        with c.websocket_connect(f"/v1/listen?{query}") as ws:
+            ws.send_text(json.dumps({"type": "CloseStream"}))
+            messages = _until_metadata(ws)
+    assert captured["kw"].get("options") is None
+    assert [m["type"] for m in messages] == ["Results", "Metadata"]
+
+
+def test_turn_detection_options():
+    from starlette.datastructures import QueryParams
+
+    assert sr.turn_detection_options(QueryParams("")) is None
+    assert sr.turn_detection_options(QueryParams("language=de&punctuate=true")) is None
+    assert sr.turn_detection_options(QueryParams(
+        "endpointing=700&utterance_end_ms=1200&vad_events=true&smart_format=false",
+    )) == {"endpointing": 700, "utterance_end_ms": 1200, "vad_events": True, "smart_format": False}
+    assert sr.turn_detection_options(QueryParams("endpointing=false")) == {"endpointing": False}
+    assert sr.turn_detection_options(QueryParams("endpointing=true")) == {"endpointing": True}
+
+
+def test_results_carry_the_providers_speech_final():
+    assert sr.deepgram_results("a", is_final=True, speech_final=False)["speech_final"] is False
+    assert sr.deepgram_results("a", is_final=True, speech_final=None)["speech_final"] is True
+
+
+def test_listen_engines_report_turn_events(fresh_org, client_headers, store_settings, listen_catalogue):
+    from resona_job_core import Endpoint
+
+    listen_catalogue([_local(), _cloud("deepgram", "nova-3"), _cloud("elevenlabs", "scribe_v1")])
+    store_settings(fresh_org, cloud_enabled=True, endpoints=[
+        Endpoint(id=f"cloud-asr:{p}", kind="cloud_asr", model="m").model_dump(mode="json")
+        for p in ("deepgram", "elevenlabs")
+    ])
+    body = _listen_client().get("/v1/listen/engines", headers=client_headers(fresh_org)).json()
+    assert {e["name"]: e["turn_events"] for e in body["engines"]} == {
+        "faster-whisper": False, "deepgram": True, "elevenlabs": False,
+    }

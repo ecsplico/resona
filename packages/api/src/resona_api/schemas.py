@@ -229,6 +229,11 @@ class ListenEngineView(BaseModel):
     kind: str
     private: bool
     models: list[str]
+    turn_events: bool = Field(description=(
+        "A stream on this engine opened with `endpointing`, `utterance_end_ms` or "
+        "`vad_events` reports turns: the provider's `speech_final` on final `Results`, "
+        "and `SpeechStarted` / `UtteranceEnd` messages"
+    ))
 
 
 class ListenEngineList(BaseModel):

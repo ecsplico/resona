@@ -200,3 +200,69 @@ def test_elevenlabs_stream_without_keyterms_has_none(monkeypatch):
     captured = _capture_connect(monkeypatch)
     asyncio.run(el.open_stream(api_key="k", model="scribe_v2_realtime"))
     assert "keyterms" not in _query(captured["url"])
+
+
+# ── Turn detection (Deepgram endpointing / UtteranceEnd / SpeechStarted) ──────
+
+def test_turn_events_only_for_deepgram():
+    from resona_cloud_stt.streaming import supports_turn_events
+
+    assert supports_turn_events("deepgram")
+    assert not supports_turn_events("elevenlabs")
+    assert not supports_turn_events("openai")
+
+
+def test_deepgram_stream_passes_turn_detection_options(monkeypatch):
+    captured = _capture_connect(monkeypatch)
+    asyncio.run(open_stream("deepgram", api_key="k", model="nova-3", interim_results=True, options={
+        "endpointing": 700, "utterance_end_ms": 1200, "vad_events": True, "smart_format": True,
+    }))
+    query = _query(captured["url"])
+    assert query["endpointing"] == ["700"]
+    assert query["utterance_end_ms"] == ["1200"]
+    assert query["vad_events"] == ["true"]
+    assert query["smart_format"] == ["true"]
+    assert query["interim_results"] == ["true"]
+
+
+def test_deepgram_stream_endpointing_false(monkeypatch):
+    captured = _capture_connect(monkeypatch)
+    asyncio.run(open_stream("deepgram", api_key="k", options={"endpointing": False}))
+    assert _query(captured["url"])["endpointing"] == ["false"]
+
+
+def test_deepgram_stream_without_turn_options_sends_none(monkeypatch):
+    captured = _capture_connect(monkeypatch)
+    asyncio.run(open_stream("deepgram", api_key="k"))
+    query = _query(captured["url"])
+    assert not {"endpointing", "utterance_end_ms", "vad_events", "smart_format"} & query.keys()
+
+
+def test_deepgram_stream_yields_speech_final_and_turn_events():
+    from resona_cloud_stt.providers.deepgram import _DeepgramStream
+    from resona_cloud_stt.streaming import StreamEvent, StreamTranscript
+
+    started = {"type": "SpeechStarted", "channel": [0], "timestamp": 0.5}
+    ended = {"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 2.1}
+
+    def results(text, is_final, speech_final):
+        return {"type": "Results", "is_final": is_final, "speech_final": speech_final,
+                "channel": {"alternatives": [{"transcript": text}]}}
+
+    ws = _FakeProviderWS([
+        json.dumps(started),
+        json.dumps(results("guten", True, False)),
+        json.dumps(results("tag", True, True)),
+        json.dumps(ended),
+        json.dumps({"type": "Metadata"}),
+    ])
+
+    async def collect():
+        return [item async for item in _DeepgramStream(ws)]
+
+    assert asyncio.run(collect()) == [
+        StreamEvent("SpeechStarted", started),
+        StreamTranscript("guten", True, speech_final=False),
+        StreamTranscript("tag", True, speech_final=True),
+        StreamEvent("UtteranceEnd", ended),
+    ]
