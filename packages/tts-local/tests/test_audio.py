@@ -40,10 +40,21 @@ def test_wav_stream_sends_header_with_first_chunk_then_pcm_per_chunk():
     assert (riff, wave, fmt, data) == (b"RIFF", b"WAVE", b"fmt ", b"data")
     assert (pcm_tag, channels, rate, byte_rate, align, bits) == (1, 1, 16000, 32000, 2, 16)
     assert riff_size == data_size == 0xFFFFFFFF  # length unknown while streaming
-    assert np.frombuffer(pcm, dtype="<i2").tolist() == [16383] * 3
+    assert np.frombuffer(pcm, dtype="<i2").tolist() == [16384] * 3
     # Out-of-range samples are clipped, not wrapped.
-    assert np.frombuffer(next(stream), dtype="<i2").tolist() == [-32767] * 3
+    assert np.frombuffer(next(stream), dtype="<i2").tolist() == [-32768] * 3
     assert list(stream) == []
+
+
+def test_wav_stream_pcm_matches_to_wav_bytes():
+    sr = 16000
+    sine = np.sin(np.linspace(0, 8 * np.pi, 4001, dtype=np.float32))
+    samples = np.concatenate([sine, np.array([1.0, -1.0, 0.5, -0.5], dtype=np.float32)])
+    whole = to_wav_bytes(samples, sr)
+    assert whole[36:40] == b"data"  # soundfile's header is 44 bytes too
+    # One chunk and several chunks both encode exactly as the batch path.
+    assert b"".join(wav_stream([(samples, sr)]))[44:] == whole[44:]
+    assert b"".join(wav_stream((part, sr) for part in np.array_split(samples, 3)))[44:] == whole[44:]
 
 
 def test_to_numpy_from_list():
