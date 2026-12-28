@@ -7,6 +7,7 @@ Time is injected through ``clock.now`` like in ``test_retention``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -20,6 +21,7 @@ from sqlmodel import Session, select
 from resona_job_core import Candidate
 from resona_api import broker, clock, jobs_routes, maintenance, storage
 from resona_api.admin import approve_worker, enroll_worker, revoke_worker
+from resona_api.db import engine as db_engine
 from resona_api.db.engine import engine
 from resona_api.db.models import Job, JobStatus, Organization, TestbenchItem, TestbenchRun
 
@@ -402,6 +404,17 @@ def test_contribute_validates_the_upload(http, bench_org, client_headers, wav_by
     uploads = storage.org_dir(storage_id(bench_org)) / "uploads"
     assert not uploads.exists() or not any(uploads.iterdir())
     assert post_item(http, client, wav_bytes).status_code == 201
+
+
+def test_contribute_keeps_the_original_when_the_sync_after_the_commit_fails(
+    http, bench_org, client_headers, wav_bytes, monkeypatch
+):
+    def disk_error(_fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(db_engine, "_sync_wal", disk_error)
+    item = contribute(http, client_headers(bench_org), wav_bytes)
+    assert storage.testbench_item_path(storage_id(bench_org), item["id"]).read_bytes() == wav_bytes
 
 
 def test_item_file_serves_the_original_bytes(http, bench_org, admin_headers, wav_bytes):

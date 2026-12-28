@@ -143,6 +143,7 @@ def _check_includes(session: Session, organization_id: str, name: str, profile: 
     responses=schemas.error_responses({
         409: ["reserved_profile_name", "revision_conflict"],
         422: ["invalid_profile_name", "invalid_profile", schemas.VALIDATION],
+        **schemas.BUSY,
     }),
 )
 def put_profile_route(
@@ -187,6 +188,7 @@ def put_profile_route(
     response_model=schemas.Deleted,
     responses=schemas.error_responses({
         404: [schemas.DETAIL], 409: ["profile_in_use", "revision_conflict"], 422: ["invalid_profile_name"],
+        **schemas.BUSY,
     }),
 )
 def delete_profile_route(

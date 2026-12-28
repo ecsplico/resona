@@ -90,14 +90,22 @@ def error_responses(
         entry: dict[str, Any] = {"model": Union[tuple(bodies)], "description": "Error: " + ", ".join(described) + "."}
         if error_codes:
             entry["x-error-codes"] = error_codes
+        if HUB_BUSY in error_codes:
+            entry["headers"] = {"Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {"type": "integer"},
+            }}
         responses[status] = entry
     return responses
 
 
+HUB_BUSY = "hub_busy"
+BUSY = {503: [HUB_BUSY]}
+"""Error of every route that writes: the hub's database stayed locked (``errors.py``)."""
 JOB_ID = {404: ["job_not_found"], 422: [VALIDATION]}
 """Errors of every ``/v1/jobs/{job_id}…`` route."""
 RESULT = {**JOB_ID, 409: ["not_ready"], 410: ["result_expired", "content_unavailable"]}
-UPLOAD = {413: ["too_large"], 415: ["unsupported_media"], 422: ["invalid_upload", "empty_upload"]}
+UPLOAD = {413: ["too_large"], 415: ["unsupported_media"], 422: ["invalid_upload", "empty_upload"], **BUSY}
 """Errors of a multipart ``file`` upload."""
 ADMISSION = {
     403: ["policy_denied"],
@@ -108,6 +116,7 @@ ADMISSION = {
         "kind_mismatch",
         "no_candidates", "role_unassigned", "unapproved_override", "unknown_webhook",
     ],
+    **BUSY,
 }
 """Errors of job admission, shared by ``POST /v1/jobs`` and the synchronous adapter."""
 

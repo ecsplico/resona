@@ -43,7 +43,7 @@ client = ResonaClient(base_url="https://resona.example.com", api_key="<token>")
 
 ## Job lifecycle
 
-Jobs progress through `pending → processing → completed | failed | cancelled`. `wait_for_job()` polls until a terminal state and raises `JobTimeout` when its `timeout` passes; the job keeps running on the hub and the client never falls back to local processing. Each `submit_job()` call sends one `Idempotency-Key` and reuses it on retries, so a lost response cannot create a duplicate job.
+Jobs progress through `pending → processing → completed | failed | cancelled`. `wait_for_job()` polls until a terminal state and raises `JobTimeout` when its `timeout` passes; the job keeps running on the hub and the client never falls back to local processing. Each `submit_job()` call sends one `Idempotency-Key` and reuses it on retries, so a lost response cannot create a duplicate job. The upload before it is sent again only when the hub answers [`503 hub_busy`](api.md#busy-hub-503-hub_busy): up to three attempts, waiting as long as `Retry-After` says (at most 10 s). `upload()` and `upload_bytes()` do the same.
 
 ```python
 ref = client.submit_job("dictation.mp3", kind="audio")

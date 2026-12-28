@@ -60,6 +60,7 @@ def get_settings(
         409: ["revision_conflict"],
         422: [schemas.VALIDATION],
         428: [schemas.DETAIL],
+        **schemas.BUSY,
     }),
 )
 def put_settings(

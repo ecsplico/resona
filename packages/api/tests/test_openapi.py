@@ -288,6 +288,12 @@ def test_open_client_routes_carry_no_security(client_document):
     assert open_routes == {"health_get", "ready_get", "version_get", "upload_links_upload"}
 
 
+def test_browser_clients_may_read_retry_after(app):
+    """CORS hides the header by default; the TypeScript client waits that long after 503 hub_busy."""
+    response = TestClient(app).get("/health", headers={"Origin": "https://app.example"})
+    assert response.headers["Access-Control-Expose-Headers"] == "Retry-After"
+
+
 def test_secured_client_routes_answer_the_declared_401(app, client_document, create_tables):
     client = TestClient(app)
     for method, path, operation in operations(client_document):

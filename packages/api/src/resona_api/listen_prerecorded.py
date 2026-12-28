@@ -21,10 +21,9 @@ from resona_job_core import JobResult
 from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import audio_routes, clock, jobs_routes, schemas, storage
+from . import audio_routes, jobs_routes, schemas, storage
 from .auth import Principal, client_principal
 from .db.engine import engine as db_engine
-from .db.models import Upload
 from .errors import api_error, validation_message
 from .openapi import CLIENT
 
@@ -113,27 +112,13 @@ async def receive_raw_audio(
                     )
             target.flush()
         digest = await run_in_threadpool(_sha256, staged)
-        storage.promote(staged, final)
+        stored_size = size + (_WAV_HEADER_BYTES if pcm is not None else 0)
+        await run_in_threadpool(
+            jobs_routes.store_upload, session, organization_id, staged, final,
+            upload_id=upload_id, sha256=digest, size=stored_size, media=media,
+        )
     except BaseException:
         storage.remove_file(staged)
-        raise
-
-    now = clock.now()
-    stored_size = size + (_WAV_HEADER_BYTES if pcm is not None else 0)
-    session.add(Upload(
-        id=upload_id,
-        organization_id=organization_id,
-        sha256=digest,
-        size=stored_size,
-        media_family=media[0],
-        media_type=media[1],
-        created_at=now,
-        expires_at=now + jobs_routes.UPLOAD_TTL,
-    ))
-    try:
-        session.commit()
-    except BaseException:
-        storage.remove_file(final)
         raise
     log.info("Stored listen upload (%d bytes)", stored_size)
     return upload_id

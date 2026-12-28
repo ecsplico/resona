@@ -17,6 +17,7 @@ Writes stage into a temporary file in the destination directory, fsync, then
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ import tempfile
 from pathlib import Path
 
 from .paths import DATA_PATH
+
+log = logging.getLogger(__name__)
 
 STAGING_PREFIX = ".stage-"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -94,21 +97,53 @@ def _fsync_file(path: Path) -> None:
         os.close(fd)
 
 
+def sync_dir(directory: Path) -> None:
+    """Make renames into ``directory`` durable."""
+    _fsync_file(directory)
+
+
+def sync_committed_dir(directory: Path) -> None:
+    """:func:`sync_dir` for renames whose transaction is already committed.
+
+    Nothing can be undone at that point, so a failure is logged and the request succeeds.
+    """
+    try:
+        sync_dir(directory)
+    except OSError:
+        log.error("Transaction committed, but its files could not be synced to disk", exc_info=True)
+
+
+def stage_bytes(final: Path, data: bytes) -> Path:
+    """Write ``data`` durably to a staging file beside ``final`` and return its path.
+
+    For content published inside a write transaction: only the ``os.replace`` onto the
+    final name happens under the database's write lock, never the fsync.
+    """
+    staged = staging_path(final)
+    try:
+        staged.write_bytes(data)
+        _fsync_file(staged)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
+
+
 def promote(staged: Path, final: Path) -> None:
     """Atomically move a fully written staged file to its final name."""
     _fsync_file(staged)
     os.replace(staged, final)
-    _fsync_file(final.parent)
+    sync_dir(final.parent)
 
 
 def write_bytes_atomic(final: Path, data: bytes) -> None:
-    staged = staging_path(final)
+    staged = stage_bytes(final, data)
     try:
-        staged.write_bytes(data)
-        promote(staged, final)
+        os.replace(staged, final)
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
+    sync_dir(final.parent)
 
 
 def remove_file(path: Path) -> None:

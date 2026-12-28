@@ -31,6 +31,8 @@ JobPurpose = Literal["production", "evaluation"]
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _POST_JOB_ATTEMPTS = 3
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
+_UPLOAD_ATTEMPTS = 3
+_MAX_RETRY_AFTER_SECONDS = 10.0
 
 _OPTIONS_MODEL: dict[str, type[BaseModel]] = {
     "audio": AudioOptions,
@@ -281,6 +283,17 @@ def _raise_for(
     raise cls(resp.status_code, code, message)
 
 
+def _retry_delay(attempt: int) -> float:
+    """Seconds to wait before retry ``attempt`` (1, 2, …) when the hub names no time."""
+    return min(0.5 * 2 ** attempt, 4.0)
+
+
+def _retry_after(resp: httpx.Response, *, default: float) -> float:
+    """The response's ``Retry-After`` in seconds, capped; ``default`` when absent or not a number."""
+    value = resp.headers.get("Retry-After", "")
+    return min(float(value), _MAX_RETRY_AFTER_SECONDS) if value.isdecimal() else default
+
+
 def _checked_options(
     kind: str,
     options: Union[AudioOptions, DocumentOptions, OmrOptions, Mapping[str, Any], None],
@@ -392,13 +405,17 @@ class ResonaClient:
     # ── Upload & job API ──────────────────────────────────────────────
 
     def upload(self, filepath: Path | str) -> Upload:
-        """Upload a file for one later job. POST /v1/uploads"""
+        """Upload a file for one later job. POST /v1/uploads
+
+        A hub that is too busy to store it (503 ``hub_busy``) is asked again, up to three
+        attempts in all, after the time its ``Retry-After`` names (at most 10 s).
+        """
         path = Path(filepath)
         with path.open("rb") as fh:
             return self._post_upload(path.name, fh)
 
     def upload_bytes(self, filename: str, data: bytes) -> Upload:
-        """Upload in-memory content for one later job. POST /v1/uploads
+        """Upload in-memory content for one later job, retried like :meth:`upload`. POST /v1/uploads
 
         ``filename`` only supplies a content-type hint; the hub stores generated names
         and identifies the media family from the content itself.
@@ -407,10 +424,19 @@ class ResonaClient:
 
     def _post_upload(self, filename: str, content: Any) -> Upload:
         content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        resp = self._send(
-            "POST", "/v1/uploads",
-            files={"file": (filename, content, content_type)},
-        )
+        for attempt in range(1, _UPLOAD_ATTEMPTS + 1):
+            # httpx rewinds a file handle for every request, so each attempt sends the whole file.
+            resp = self._client.post(
+                f"{self.base_url}/v1/uploads",
+                files={"file": (filename, content, content_type)},
+            )
+            # hub_busy only: nothing was stored. After any other failure a second upload could
+            # be a duplicate, since uploads carry no idempotency key.
+            if attempt == _UPLOAD_ATTEMPTS or resp.status_code != 503 or _parse_error_body(resp)[0] != "hub_busy":
+                break
+            time.sleep(_retry_after(resp, default=_retry_delay(attempt)))
+        if resp.is_error:
+            _raise_for(resp)
         body = resp.json()
         return Upload(
             upload_id=str(body["upload_id"]),
@@ -552,7 +578,7 @@ class ResonaClient:
         last_error: Optional[Exception] = None
         for attempt in range(_POST_JOB_ATTEMPTS):
             if attempt:
-                time.sleep(min(0.5 * 2 ** attempt, 4.0))
+                time.sleep(_retry_delay(attempt))
             try:
                 resp = self._client.post(
                     f"{self.base_url}/v1/jobs", json=body, headers=headers,
