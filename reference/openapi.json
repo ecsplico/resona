@@ -2097,7 +2097,7 @@
   },
   "info": {
     "title": "resona-api",
-    "version": "0.2.12"
+    "version": "0.2.13"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -4626,7 +4626,7 @@
     },
     "/v1/upload-links/upload": {
       "post": {
-        "description": "Spend an upload link: same multipart ``file`` contract as ``POST /v1/uploads``.",
+        "description": "Upload one file with a link: same multipart ``file`` contract as ``POST /v1/uploads``.\n\nThe link is spent only when the file is stored. After a failed attempt (such as 413,\n415, 422 or 503) the same link can be used again until it expires. An upload that\nstarted before the link expired may finish after it. At most two uploads run with one\nlink at a time; a further one gets 429 and may be sent again after ``Retry-After``.",
         "operationId": "upload_links_upload",
         "parameters": [
           {
@@ -4708,6 +4708,27 @@
             "x-error-codes": [
               "invalid_upload",
               "empty_upload"
+            ]
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `upload_link_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "upload_link_busy"
             ]
           },
           "503": {
