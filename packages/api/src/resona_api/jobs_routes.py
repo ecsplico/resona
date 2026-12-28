@@ -1149,7 +1149,7 @@ def _admit(organization_id: str, key: str, req: JobRequest,
         finally:
             if staged_profile is not None:
                 storage.remove_file(staged_profile)
-    storage.sync_dir(dst.parent)
+    storage.sync_committed_dir(dst.parent)
     logger.info("Admitted %s job %s (private=%s)", req.kind, job_id, req.private)
     return 202, {"job_id": job_id, "status": JobStatus.PENDING.value}
 

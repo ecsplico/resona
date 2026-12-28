@@ -17,6 +17,7 @@ Writes stage into a temporary file in the destination directory, fsync, then
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ import tempfile
 from pathlib import Path
 
 from .paths import DATA_PATH
+
+log = logging.getLogger(__name__)
 
 STAGING_PREFIX = ".stage-"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -97,6 +100,17 @@ def _fsync_file(path: Path) -> None:
 def sync_dir(directory: Path) -> None:
     """Make renames into ``directory`` durable."""
     _fsync_file(directory)
+
+
+def sync_committed_dir(directory: Path) -> None:
+    """:func:`sync_dir` for renames whose transaction is already committed.
+
+    Nothing can be undone at that point, so a failure is logged and the request succeeds.
+    """
+    try:
+        sync_dir(directory)
+    except OSError:
+        log.error("Transaction committed, but its files could not be synced to disk", exc_info=True)
 
 
 def stage_bytes(final: Path, data: bytes) -> Path:

@@ -9,6 +9,7 @@ taken without something to change, and 503 for a lock that is held anyway.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -21,12 +22,14 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
-from sqlmodel import Session
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
 
 from resona_api import broker, clock, jobs_routes, maintenance, profiles_routes, storage, worker_routes
 from resona_api.admin import approve_worker, enroll_worker
+from resona_api.db import engine as db_engine
 from resona_api.db.engine import engine
-from resona_api.db.models import Job, Organization, Worker
+from resona_api.db.models import Job, JobStatus, Organization, Upload, Worker
 from resona_api.deps import get_db_session
 from resona_api.errors import BUSY_RETRY_AFTER_SECONDS, install_error_handlers
 from resona_api.releases import hub_release_id
@@ -233,6 +236,85 @@ def test_a_commit_syncs_the_write_ahead_log_after_releasing_the_lock(fresh_org, 
         with broker._immediate(session):
             session.get(Worker, worker_id).last_seen = clock.now()
     assert fsyncs == [(os.stat(f"{engine.url.database}-wal").st_ino, False)]
+
+
+# ── a commit that cannot be synced ───────────────────────────────────────────
+
+def disk_error(*_args):
+    raise OSError(errno.EIO, "Input/output error")
+
+
+def no_file_descriptor(*_args):
+    raise OSError(errno.EMFILE, "Too many open files")
+
+
+def test_a_sync_that_fails_after_the_commit_keeps_the_job_and_its_input(
+        http, fresh_org, client_headers, monkeypatch, caplog):
+    """The rows are committed by then: undoing the file moves would leave a job without its input."""
+    headers = client_headers(fresh_org)
+    monkeypatch.setattr(db_engine, "_sync_wal", disk_error)
+    stored = http.post("/v1/uploads", headers=headers, files={"file": ("memo.txt", TEXT, "text/plain")})
+    assert stored.status_code == 201, stored.text
+    monkeypatch.setattr(storage, "sync_dir", disk_error)
+    job = {"json": job_request(stored.json()["upload_id"]), "headers": {**headers, "Idempotency-Key": "k"}}
+    created = http.post("/v1/jobs", **job)
+    assert created.status_code == 202, created.text
+    assert http.post("/v1/jobs", **job).json() == created.json()
+
+    job_id = created.json()["job_id"]
+    with Session(engine) as session:
+        storage_id = session.get(Organization, fresh_org).storage_id
+        assert session.get(Job, job_id).status == JobStatus.PENDING
+    assert storage.job_input_path(storage_id, job_id).read_bytes() == TEXT
+    assert storage.postprocess_path(storage_id, job_id).exists()
+    errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    assert any("write-ahead log" in message for message in errors)
+    assert any("files" in message for message in errors)
+
+
+def test_a_log_that_cannot_be_opened_fails_before_the_commit(http, fresh_org, client_headers, monkeypatch):
+    """Out of file descriptors: nothing is committed, so the undone file moves match the rows."""
+    headers = client_headers(fresh_org)
+    memo = {"headers": headers, "files": {"file": ("memo.txt", TEXT, "text/plain")}}
+
+    def rows(model):
+        with Session(engine) as session:
+            return session.exec(select(model).where(model.organization_id == fresh_org)).all()
+
+    with Session(engine) as session:
+        storage_id = session.get(Organization, fresh_org).storage_id
+    uploads = storage.org_dir(storage_id) / "uploads"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_engine, "_open_wal", no_file_descriptor)
+        assert http.post("/v1/uploads", **memo).status_code == 500
+    assert rows(Upload) == [] and list(uploads.iterdir()) == []
+
+    upload_id = http.post("/v1/uploads", **memo).json()["upload_id"]
+    job = {"json": job_request(upload_id), "headers": {**headers, "Idempotency-Key": "k"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(db_engine, "_open_wal", no_file_descriptor)
+        assert http.post("/v1/jobs", **job).status_code == 500
+    assert rows(Job) == []
+    assert [path.name for path in uploads.iterdir()] == [f"{upload_id}.bin"]
+
+    created = http.post("/v1/jobs", **job)
+    assert created.status_code == 202, created.text
+    assert storage.job_input_path(storage_id, created.json()["job_id"]).read_bytes() == TEXT
+
+
+def test_a_commit_that_sqlite_refuses_releases_the_lock(create_tables):
+    """SQLite keeps the transaction open then, and the pool would hand it to the next request."""
+    with Session(engine) as session:
+        session.execute(text("PRAGMA defer_foreign_keys=ON"))
+        session.add(Worker(id="wrk_refused", organization_id="no-such-org", name="refused"))
+        session.flush()
+        with pytest.raises(IntegrityError):
+            session.commit()
+    with lock_held():
+        pass
+    with Session(engine) as session:
+        assert session.get(Worker, "wrk_refused") is None
 
 
 # ── the lock is taken only to change something ───────────────────────────────

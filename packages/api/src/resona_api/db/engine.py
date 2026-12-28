@@ -51,15 +51,19 @@ def validate_database_directory():
 validate_database_directory()
 
 
-def _sync_wal() -> None:
-    """Fsync the write-ahead log. SQLite keeps no locks on this file, so opening it here is safe."""
-    # No log file: the last connection checkpointed (and synced) it into the database.
-    with contextlib.suppress(FileNotFoundError):
-        fd = os.open(f"{engine.url.database}-wal", os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+def _open_wal() -> int | None:
+    """Open the write-ahead log for :func:`_sync_wal`; None when there is no log to sync.
+
+    SQLite keeps no locks on this file, so opening and closing it here is safe.
+    """
+    try:
+        return os.open(f"{engine.url.database}-wal", os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+
+
+def _sync_wal(fd: int) -> None:
+    os.fsync(fd)
 
 
 class _Connection(sqlite3.Connection):
@@ -71,13 +75,38 @@ class _Connection(sqlite3.Connection):
     :meth:`commit` does it right after SQLite released the lock, so a commit still returns
     only once it is on disk. What remains under the lock is one fsync of the log's header, on
     the first commit after a checkpoint (about every 1000 log pages).
+
+    ``commit`` raises only while nothing is committed, because its callers undo their file
+    moves then. The log is therefore opened first (that can run out of file descriptors), and
+    a sync that fails afterwards is logged: the rows are committed and visible, only a power
+    loss before a later sync could still take them back.
+
+    A commit that raises is rolled back here. SQLAlchemy does not do it: it would return the
+    connection to the pool with the transaction open, which keeps the write lock and lets the
+    connection's next user commit the refused rows.
     """
 
     def commit(self) -> None:
-        wrote = self.in_transaction
-        super().commit()
-        if wrote:
-            _sync_wal()
+        wal = None
+        try:
+            try:
+                if self.in_transaction:
+                    wal = _open_wal()
+                super().commit()
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    self.rollback()
+                raise
+            if wal is not None:
+                try:
+                    _sync_wal(wal)
+                except OSError:
+                    log.error("Transaction committed, but the write-ahead log could not be synced to disk",
+                              exc_info=True)
+        finally:
+            if wal is not None:
+                with contextlib.suppress(OSError):
+                    os.close(wal)
 
 
 engine = create_engine(DATABASE_URL, connect_args={"timeout": 5, "factory": _Connection})

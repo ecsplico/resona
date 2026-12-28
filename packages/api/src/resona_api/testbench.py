@@ -357,7 +357,7 @@ def _collect_one(session: Session, run_id: int) -> bool:
             if outcome.capture is not None:
                 storage.remove_file(outcome.capture[0])
         if outcome.capture is not None:
-            storage.sync_dir(outcome.capture[1].parent)
+            storage.sync_committed_dir(outcome.capture[1].parent)
         return True
 
 
