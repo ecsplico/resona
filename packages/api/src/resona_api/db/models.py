@@ -180,9 +180,10 @@ class Upload(SQLModel, table=True):
 class UploadLink(SQLModel, table=True):
     """A single-use capability to create one upload without the client credential.
 
-    Minted by a client credential, valid ten minutes, consumed by the first upload
-    attempt. Only the token's SHA-256 is stored; revoking the minting credential
-    invalidates its unused links.
+    Minted by a client credential, valid ten minutes, spent by the attempt that stores
+    the file. A failed attempt leaves it usable until it expires; an upload that
+    started before the expiry may finish after it. Only the token's SHA-256 is
+    stored; revoking the minting credential invalidates its unused links.
     """
 
     token_hash: str = Field(primary_key=True)

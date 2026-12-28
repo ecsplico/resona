@@ -417,6 +417,40 @@ def test_contribute_keeps_the_original_when_the_sync_after_the_commit_fails(
     assert storage.testbench_item_path(storage_id(bench_org), item["id"]).read_bytes() == wav_bytes
 
 
+def test_contribute_syncs_the_item_directory_after_the_commit(
+    http, bench_org, client_headers, wav_bytes, monkeypatch
+):
+    synced = []
+
+    def spy(directory):
+        with Session(engine) as session:  # another connection sees the item only once committed
+            items = session.exec(select(TestbenchItem).where(TestbenchItem.organization_id == bench_org)).all()
+        synced.append((directory, [item.id for item in items]))
+
+    monkeypatch.setattr(storage, "sync_committed_dir", spy)
+    item = contribute(http, client_headers(bench_org), wav_bytes)
+    assert synced == [(item_path(bench_org, item["id"]).parent, [item["id"]])]
+
+
+def test_contribute_only_logs_a_failing_directory_sync(
+    http, bench_org, admin_headers, wav_bytes, monkeypatch, caplog
+):
+    directory = storage.testbench_dir(storage_id(bench_org))
+    sync_dir = storage.sync_dir
+
+    def disk_error(path):
+        if path == directory:
+            raise OSError(errno.EIO, "Input/output error")
+        sync_dir(path)
+
+    monkeypatch.setattr(storage, "sync_dir", disk_error)
+    admin = admin_headers(bench_org)
+    item = contribute(http, admin, wav_bytes)
+    assert "could not be synced to disk" in caplog.text
+    assert get_item(http, admin, item["id"])["id"] == item["id"]
+    assert item_path(bench_org, item["id"]).read_bytes() == wav_bytes
+
+
 def test_item_file_serves_the_original_bytes(http, bench_org, admin_headers, wav_bytes):
     admin = admin_headers(bench_org)
     item = contribute(http, admin, wav_bytes)

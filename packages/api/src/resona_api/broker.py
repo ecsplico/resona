@@ -9,6 +9,7 @@ polls and sweeps with nothing to change never take the lock.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
@@ -586,42 +587,91 @@ def parse_result(path: Path, kind: str) -> None:
         raise BrokerError(422, "kind_mismatch", "result kind does not match the job")
 
 
+def _holds_write_lock(session: Session) -> bool:
+    """Whether the block of :func:`_immediate` still holds its lock.
+
+    A failed flush rolls the transaction back at once, and so does SQLite itself after
+    some errors (disk full, I/O): the block then goes on without the lock.
+    """
+    return session.is_active and session.connection().connection.dbapi_connection.in_transaction
+
+
+def _discard_unlocked_result(session: Session, lease: LeaseRef, dest: Path, moved: tuple[int, int]) -> None:
+    """Remove the result file of a rolled-back :func:`finish_result`, under a new write lock.
+
+    The lock was free in between, so a retry may have completed the job or placed its own
+    file: both stay. Never raises. A file left behind here is overwritten by a retry, or
+    removed by the maintenance once the job has failed or was cancelled.
+    """
+    try:
+        with Session(session.get_bind()) as cleanup, _immediate(cleanup):
+            job = cleanup.get(Job, lease.job_id)
+            if job is not None and job.status == JobStatus.COMPLETED:
+                return
+            with contextlib.suppress(FileNotFoundError):
+                current = os.stat(dest)
+                if (current.st_dev, current.st_ino) == moved:
+                    storage.remove_file(dest)
+    except Exception:
+        logger.warning("Could not clean up the result file of job %s after a failed transaction",
+                       lease.job_id, exc_info=True)
+
+
 def finish_result(session: Session, lease: LeaseRef, *, sha256: str, temp_path: Path, size: int) -> str:
     """Promote a validated staged result and complete the job in one locked transaction.
 
     The lease is re-checked under the write lock, so a superseded attempt can never
-    replace the result of the attempt that won.
+    replace the result of the attempt that won. If the transaction fails after the
+    move, the result file is removed again, unless another attempt has replaced it.
     """
     now = _now()
-    with _immediate(session):
-        job = _load_job(session, organization_id=lease.organization_id, job_id=lease.job_id)
-        _approved_worker(session, worker_id=lease.worker_id, organization_id=lease.organization_id)
-        if job.status == JobStatus.COMPLETED:
-            _accepted_duplicate(job, lease, sha256)
-            storage.remove_file(temp_path)
-            return "completed"
-        job = _lease_job(session, lease)
-        storage_id = session.get(Organization, lease.organization_id).storage_id
-        dest = storage.result_path(storage_id, lease.job_id)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(temp_path, dest)
-        manifest = {
-            "sha256": sha256,
-            "size": size,
-            "attempt": job.attempt,
-            "worker_id": lease.worker_id,
-            "lease_token_hash": job.lease_token_hash,
-        }
-        job.status = JobStatus.COMPLETED
-        job.result_manifest = json.dumps(manifest, sort_keys=True)
-        job.completed_at = now
-        job.result_expires_at = now + RESULT_TTL
-        job.lease_token_hash = None
-        job.lease_until = None
-        job.input_deleted = True
-        job.updated_at = now
-        session.add(job)
-        webhooks.enqueue_job_event(session, job, now)
+    moved: tuple[int, int] | None = None
+    try:
+        with _immediate(session):
+            job = _load_job(session, organization_id=lease.organization_id, job_id=lease.job_id)
+            _approved_worker(session, worker_id=lease.worker_id, organization_id=lease.organization_id)
+            if job.status == JobStatus.COMPLETED:
+                _accepted_duplicate(job, lease, sha256)
+                storage.remove_file(temp_path)
+                return "completed"
+            job = _lease_job(session, lease)
+            storage_id = session.get(Organization, lease.organization_id).storage_id
+            dest = storage.result_path(storage_id, lease.job_id)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            staged = os.stat(temp_path)  # before the move: a failing stat leaves no orphan
+            os.replace(temp_path, dest)
+            moved = (staged.st_dev, staged.st_ino)
+            try:
+                manifest = {
+                    "sha256": sha256,
+                    "size": size,
+                    "attempt": job.attempt,
+                    "worker_id": lease.worker_id,
+                    "lease_token_hash": job.lease_token_hash,
+                }
+                job.status = JobStatus.COMPLETED
+                job.result_manifest = json.dumps(manifest, sort_keys=True)
+                job.completed_at = now
+                job.result_expires_at = now + RESULT_TTL
+                job.lease_token_hash = None
+                job.lease_until = None
+                job.input_deleted = True
+                job.updated_at = now
+                session.add(job)
+                webhooks.enqueue_job_event(session, job, now)
+            except BaseException:
+                try:
+                    if _holds_write_lock(session):
+                        storage.remove_file(dest)
+                        moved = None
+                except Exception:
+                    logger.warning("Could not remove the result file of job %s", lease.job_id, exc_info=True)
+                raise
+    except BaseException:
+        if moved is not None:
+            _discard_unlocked_result(session, lease, dest, moved)
+        raise
+    storage.sync_committed_dir(dest.parent)
     _remove_input(storage_id, lease.job_id)
     return "completed"
 
