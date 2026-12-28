@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
@@ -92,11 +92,6 @@ def _forbidden(message: str) -> HTTPException:
     )
 
 
-def _db_session() -> Iterator[Session]:
-    with Session(engine) as session:
-        yield session
-
-
 def _bearer_token(authorization: str | None) -> str | None:
     if authorization is None:
         return None
@@ -109,10 +104,13 @@ def _bearer_token(authorization: str | None) -> str | None:
 async def get_principal(
     authorization: Optional[str] = Header(default=None, include_in_schema=False),
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key", include_in_schema=False),
-    session: Session = Depends(_db_session),
     _scheme: object = Depends(bearer_scheme),
 ) -> Principal:
-    """Authenticate the request from its credential headers."""
+    """Authenticate the request from its credential headers.
+
+    The session is closed before the route runs: a ``yield`` dependency would keep its
+    connection for the whole request, so a few slow uploads would exhaust the pool.
+    """
     bearer = _bearer_token(authorization)
     api_key = x_api_key.strip() if x_api_key else None
     if bearer is not None and api_key is not None and bearer != api_key:
@@ -120,7 +118,8 @@ async def get_principal(
     token = bearer if bearer is not None else api_key
     if token is None:
         raise _unauthorized("Missing credentials")
-    principal = resolve_token(session, token)
+    with Session(engine) as session:
+        principal = resolve_token(session, token)
     if principal is None:
         logger.warning("Rejected request with unknown or revoked credential")
         raise _unauthorized("Invalid or revoked credential")
