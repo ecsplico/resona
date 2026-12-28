@@ -32,7 +32,7 @@ Error bodies have the form `{"error": "<code>", "message": "<safe text>"}`.
 
 ### Busy hub: `503 hub_busy`
 
-The hub's database takes one writer at a time. A request (client, admin or worker route) that waits longer than 5 seconds for its turn gets `503 hub_busy` with `Retry-After: 5`: wait that many seconds and send it again. The write that was refused did not happen. For `POST /v1/jobs` use the same `Idempotency-Key`. A [single-use upload link](#upload-through-a-single-use-link) may already be spent; if the second attempt gets `401 invalid_upload_link`, create a new link. The Python and TypeScript clients repeat `POST /v1/uploads` and `POST /v1/jobs` themselves, up to three attempts; every other call is yours to repeat.
+The hub's database takes one writer at a time. A request (client, admin or worker route) that waits longer than 5 seconds for its turn gets `503 hub_busy` with `Retry-After: 5`: wait that many seconds and send it again. The write that was refused did not happen. For `POST /v1/jobs` use the same `Idempotency-Key`. A [single-use upload link](#upload-through-a-single-use-link) is not spent by a `503`: retry with the same link. The Python and TypeScript clients repeat `POST /v1/uploads` and `POST /v1/jobs` themselves, up to three attempts; every other call is yours to repeat.
 
 ## Endpoints
 
@@ -84,7 +84,7 @@ X-Resona-Upload-Token: <token>
 Content-Type: multipart/form-data   (field: file)
 ```
 
-Same response and errors as `POST /v1/uploads`; the upload belongs to the organization that minted the link. The link is valid for ten minutes and is spent by the first attempt, even one that fails validation. An unknown, used or expired link, or one whose minting credential was revoked, gets `401 invalid_upload_link`. Maintenance deletes expired links.
+Same response and errors as `POST /v1/uploads`; the upload belongs to the organization that minted the link. The link is valid for ten minutes and is spent only by an attempt that stores the file. A failed attempt (`413`, `415`, `422`, `429`, `503`) leaves it usable until it expires. An upload that started before the link expired may finish after it. At most two uploads can run with one link at the same time, so a retry works while a hung first attempt is still open; a further one gets `429 upload_link_busy` with `Retry-After: 5`: wait that many seconds and send it again. If two uploads use the same link at once, one is stored and the other gets `401 invalid_upload_link`. An unknown, used or expired link, or one whose minting credential was revoked, gets `401 invalid_upload_link`. Maintenance deletes expired links.
 
 #### Create a job
 

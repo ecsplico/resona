@@ -79,6 +79,7 @@ async def receive_raw_audio(
 
     upload_id = "upl_" + secrets.token_hex(12)
     final = storage.upload_path(jobs_routes._storage_id(session, organization_id), upload_id)
+    session.commit()  # hand the connection back: a slow client must not keep it for the whole upload
     staged = storage.staging_path(final)
     size = 0
     head = b""

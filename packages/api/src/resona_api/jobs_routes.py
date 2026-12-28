@@ -20,8 +20,11 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import zipfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -83,7 +86,7 @@ from .db.models import (
 )
 from .deps import get_db_session
 from . import schemas
-from .errors import api_error, validation_message
+from .errors import BUSY_RETRY_AFTER_SECONDS, api_error, validation_message
 from .model_roles import resolve_model_roles
 from .openapi import CLIENT
 from .privacy import ProfileNotFound, is_profile_name, load_resolved_profile
@@ -104,6 +107,8 @@ MAX_JOB_REQUEST_BYTES = 64 * 1024
 UPLOAD_TTL = timedelta(hours=1)
 UPLOAD_LINK_TTL = timedelta(minutes=10)
 UPLOAD_LINK_HEADER = "X-Resona-Upload-Token"
+# Two, so that a hung first attempt does not block the retry with the same link.
+MAX_UPLOADS_PER_LINK = 2
 # Origin that upload links point at; behind a proxy the request's own base URL is internal.
 PUBLIC_URL: str = config("RESONA_PUBLIC_URL", default="")
 JOB_DEADLINE = timedelta(hours=24)
@@ -562,7 +567,7 @@ def _too_large(message: str | None = None) -> Exception:
 
 async def receive_upload(
     request: Request, session: Session, organization_id: str, *, accept_text: bool = False,
-    accept_omr: bool = False,
+    accept_omr: bool = False, link_token_hash: Optional[str] = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Stream the multipart ``file`` part into org storage as one unattached upload.
 
@@ -571,7 +576,8 @@ async def receive_upload(
     ``accept_text`` admits UTF-8 text (postprocess-only jobs) besides audio and
     document media, capped at :data:`MAX_TEXT_UPLOAD_BYTES` while streaming;
     ``accept_omr`` admits form-OMR bundle zips (family ``omr``). Routes that only
-    process media leave both off.
+    process media leave both off. ``link_token_hash`` names the upload link that
+    :func:`store_upload` spends with this upload.
     """
     ctype, params = parse_options_header(request.headers.get("content-type", ""))
     boundary = params.get(b"boundary")
@@ -584,6 +590,7 @@ async def receive_upload(
 
     upload_id = "upl_" + secrets.token_hex(12)
     final = storage.upload_path(_storage_id(session, organization_id), upload_id)
+    session.commit()  # hand the connection back: a slow client must not keep it for the whole upload
     staged = storage.staging_path(final)
     try:
         with staged.open("wb") as target:
@@ -614,6 +621,7 @@ async def receive_upload(
         await run_in_threadpool(
             store_upload, session, organization_id, staged, final,
             upload_id=upload_id, sha256=sha256, size=field.size, media=media,
+            link_token_hash=link_token_hash,
         )
     except BaseException:
         storage.remove_file(staged)
@@ -623,25 +631,37 @@ async def receive_upload(
 
 
 def store_upload(session: Session, organization_id: str, staged: Path, final: Path, *,
-                 upload_id: str, sha256: str, size: int, media: tuple[str, str]) -> None:
-    """Promote a staged upload and record it as unattached.
+                 upload_id: str, sha256: str, size: int, media: tuple[str, str],
+                 link_token_hash: Optional[str] = None) -> None:
+    """Promote a staged upload and record it as unattached; on failure ``final`` is removed.
+
+    ``link_token_hash`` spends that upload link in the same transaction: 401 if another
+    upload spent it or its credential was revoked since the request was admitted. Its
+    expiry is not checked again, so a link that was valid when the upload started stays
+    usable for that upload.
 
     Waits for the disk and for the database's write lock: never call it on the event loop.
     """
-    storage.promote(staged, final)
-    now = clock.now()
-    session.add(Upload(
-        id=upload_id,
-        organization_id=organization_id,
-        sha256=sha256,
-        size=size,
-        media_family=media[0],
-        media_type=media[1],
-        created_at=now,
-        expires_at=now + UPLOAD_TTL,
-    ))
     try:
-        session.commit()
+        storage.promote(staged, final)
+        with _immediate(session):
+            now = clock.now()
+            if link_token_hash is not None:
+                link = _usable_upload_link(session, link_token_hash)
+                if link is None:
+                    raise _link_refused()
+                link.used_at = now
+                session.add(link)
+            session.add(Upload(
+                id=upload_id,
+                organization_id=organization_id,
+                sha256=sha256,
+                size=size,
+                media_family=media[0],
+                media_type=media[1],
+                created_at=now,
+                expires_at=now + UPLOAD_TTL,
+            ))
     except BaseException:
         storage.remove_file(final)
         raise
@@ -672,31 +692,56 @@ async def create_upload(
     return stored
 
 
-def _consume_upload_link(session: Session, token: Optional[str]) -> str:
-    """Mark the link used and return its organization; 401 for any unusable link.
+def _usable_upload_link(session: Session, token_hash: str) -> Optional[UploadLink]:
+    """The link as the database has it now, unless it is spent or its credential is revoked."""
+    link = session.get(UploadLink, token_hash, populate_existing=True)
+    if link is None or link.used_at is not None:
+        return None
+    credential = session.get(Credential, link.credential_id, populate_existing=True)
+    return link if credential is not None and credential.revoked_at is None else None
 
-    The link is spent by the first attempt, even one that later fails validation,
-    so a leaked token can never deliver a second file.
+
+def _link_refused() -> Exception:
+    return api_error(401, "invalid_upload_link", "upload link is unknown, used, expired or revoked")
+
+
+def _check_upload_link(session: Session, token: Optional[str]) -> tuple[str, str]:
+    """Return the link's organization and token hash; 401 for any unusable link.
+
+    Only reads: :func:`store_upload` spends the link together with the upload row.
     """
     if not token:
         raise api_error(401, "invalid_upload_link", f"missing {UPLOAD_LINK_HEADER} header")
-    with _immediate(session):
-        link = session.get(UploadLink, hash_token(token.strip()))
-        now = clock.now()
-        usable = (
-            link is not None
-            and link.used_at is None
-            and clock.as_utc(link.expires_at) > clock.as_utc(now)
-        )
-        if usable:
-            credential = session.get(Credential, link.credential_id)
-            usable = credential is not None and credential.revoked_at is None
-        if not usable:
-            raise api_error(401, "invalid_upload_link", "upload link is unknown, used, expired or revoked")
-        link.used_at = now
-        session.add(link)
-        organization_id = link.organization_id
-    return organization_id
+    token_hash = hash_token(token.strip())
+    link = _usable_upload_link(session, token_hash)
+    if link is None or clock.as_utc(link.expires_at) <= clock.as_utc(clock.now()):
+        raise _link_refused()
+    return link.organization_id, token_hash
+
+
+# Running uploads per link token hash. In memory: one hub process owns the data (hub.lock).
+_link_uploads: dict[str, int] = {}
+_link_uploads_lock = threading.Lock()
+
+
+@contextmanager
+def _link_upload_slot(token_hash: str) -> Iterator[None]:
+    """Count the block as one running upload of the link; 429 when the link has no slot left."""
+    with _link_uploads_lock:
+        running = _link_uploads.get(token_hash, 0)
+        if running >= MAX_UPLOADS_PER_LINK:
+            raise api_error(
+                429, schemas.UPLOAD_LINK_BUSY, "too many uploads are running with this upload link; try again",
+                headers={"Retry-After": str(BUSY_RETRY_AFTER_SECONDS)},
+            )
+        _link_uploads[token_hash] = running + 1
+    try:
+        yield
+    finally:
+        with _link_uploads_lock:
+            _link_uploads[token_hash] -= 1
+            if not _link_uploads[token_hash]:
+                del _link_uploads[token_hash]
 
 
 @router.post(
@@ -738,16 +783,27 @@ def create_upload_link(
 @router.post(
     "/v1/upload-links/upload", status_code=201, operation_id="upload_links_upload",
     response_model=schemas.UploadView,
-    responses=schemas.error_responses({401: ["invalid_upload_link"], **schemas.UPLOAD}, auth=False),
+    responses=schemas.error_responses(
+        {401: ["invalid_upload_link"], 429: [schemas.UPLOAD_LINK_BUSY], **schemas.UPLOAD}, auth=False,
+    ),
 )
 async def upload_with_link(
     request: Request,
     upload_token: Optional[str] = Header(default=None, alias=UPLOAD_LINK_HEADER),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Spend an upload link: same multipart ``file`` contract as ``POST /v1/uploads``."""
-    organization_id = await run_in_threadpool(_consume_upload_link, session, upload_token)
-    stored, _ = await receive_upload(request, session, organization_id, accept_text=True, accept_omr=True)
+    """Upload one file with a link: same multipart ``file`` contract as ``POST /v1/uploads``.
+
+    The link is spent only when the file is stored. After a failed attempt (such as 413,
+    415, 422 or 503) the same link can be used again until it expires. An upload that
+    started before the link expired may finish after it. At most two uploads run with one
+    link at a time; a further one gets 429 and may be sent again after ``Retry-After``.
+    """
+    organization_id, token_hash = await run_in_threadpool(_check_upload_link, session, upload_token)
+    with _link_upload_slot(token_hash):
+        stored, _ = await receive_upload(
+            request, session, organization_id, accept_text=True, accept_omr=True, link_token_hash=token_hash,
+        )
     return stored
 
 

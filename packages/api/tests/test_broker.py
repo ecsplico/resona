@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sqlite3
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from resona_job_core import Candidate, Endpoint
-from resona_api import broker, clock, storage
+from resona_api import broker, clock, storage, webhooks
 from resona_api.admin import approve_worker, enroll_worker
 from resona_api.releases import hub_release_id
 from release_approval import approve_release
@@ -307,3 +312,209 @@ def test_claimed_job_carries_chosen_candidate_in_snapshot(fresh_org, frozen):
     claim = claim_as(worker_id, fresh_org)
     assert claim.execution_snapshot["candidates"] == [CAND.model_dump(mode="json")]
     assert claim.lease_until.replace(tzinfo=UTC) == T0 + timedelta(seconds=broker.LEASE_SECONDS)
+
+
+@pytest.mark.parametrize("failing", ["enqueue", "commit"])
+def test_finish_result_removes_the_moved_file_when_the_transaction_fails(fresh_org, monkeypatch, failing):
+    job_id = make_job(fresh_org)
+    worker_id = make_worker(fresh_org)
+    lease = claim_as(worker_id, fresh_org)
+    ref = broker.LeaseRef(worker_id=worker_id, organization_id=fresh_org, job_id=job_id,
+                          lease_token=lease.lease_token)
+    with Session(engine) as session:
+        storage_id = session.get(Organization, fresh_org).storage_id
+    dest = storage.result_path(storage_id, job_id)
+    data = b'{"synthetic": true}'
+    synced: list = []
+    monkeypatch.setattr(storage, "sync_committed_dir", synced.append)
+    remove_file = storage.remove_file
+    removed: list = []
+
+    def remove_locked(path) -> None:
+        if path == dest:
+            with closing(sqlite3.connect(engine.url.database, timeout=0, isolation_level=None)) as other:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    other.execute("BEGIN IMMEDIATE")
+            removed.append(path)
+        remove_file(path)
+
+    monkeypatch.setattr(storage, "remove_file", remove_locked)
+
+    def finish(session: Session) -> str:
+        return broker.finish_result(session, ref, sha256=hashlib.sha256(data).hexdigest(),
+                                    temp_path=storage.stage_bytes(dest, data), size=len(data))
+
+    error = sqlite3.OperationalError("database is locked")
+    with Session(engine) as session, monkeypatch.context() as patch:
+        commit = session.commit
+
+        def refuse(*_args) -> None:
+            assert dest.exists()  # the failure comes after the move
+            raise error
+
+        if failing == "enqueue":
+            patch.setattr(webhooks, "enqueue_job_event", refuse)
+        else:
+            patch.setattr(session, "commit", lambda: refuse() if dest.exists() else commit())
+        with pytest.raises(sqlite3.OperationalError) as raised:
+            finish(session)
+    assert raised.value is error
+    assert not dest.exists()
+    assert removed == [dest]
+    assert synced == []
+    assert job_row(job_id).status == JobStatus.PROCESSING
+    assert storage.job_input_path(storage_id, job_id).exists()
+
+    with Session(engine) as session:
+        assert finish(session) == "completed"
+    assert dest.read_bytes() == data
+    assert synced == [dest.parent]
+    assert job_row(job_id).status == JobStatus.COMPLETED
+
+
+@pytest.mark.parametrize("failing", ["enqueue", "commit"])
+def test_finish_result_cleanup_keeps_a_file_another_attempt_placed(fresh_org, monkeypatch, failing):
+    job_id = make_job(fresh_org)
+    worker_id = make_worker(fresh_org)
+    lease = claim_as(worker_id, fresh_org)
+    ref = broker.LeaseRef(worker_id=worker_id, organization_id=fresh_org, job_id=job_id,
+                          lease_token=lease.lease_token)
+    with Session(engine) as session:
+        storage_id = session.get(Organization, fresh_org).storage_id
+    dest = storage.result_path(storage_id, job_id)
+    data = b'{"synthetic": "loser"}'
+    winner = b'{"synthetic": "winner"}'
+    error = sqlite3.OperationalError("database is locked")
+
+    def refuse(*_args) -> None:
+        assert dest.read_bytes() == data  # the failure comes after the move
+        raise error
+
+    with Session(engine) as session, monkeypatch.context() as patch:
+        commit, rollback = session.commit, session.rollback
+
+        def rollback_then_lose() -> None:
+            rollback()
+            # The write lock is free, the cleanup has not run: the retry wins here.
+            os.replace(storage.stage_bytes(dest, winner), dest)
+
+        if failing == "enqueue":
+            patch.setattr(webhooks, "enqueue_job_event", refuse)
+        else:
+            patch.setattr(session, "commit", lambda: refuse() if dest.exists() else commit())
+        patch.setattr(session, "rollback", rollback_then_lose)
+        with pytest.raises(sqlite3.OperationalError) as raised:
+            broker.finish_result(session, ref, sha256=hashlib.sha256(data).hexdigest(),
+                                 temp_path=storage.stage_bytes(dest, data), size=len(data))
+    assert raised.value is error
+    assert dest.read_bytes() == winner
+
+
+@pytest.fixture
+def finishing(fresh_org):
+    """A leased job: ``(job_id, result path, finish(session, data))``."""
+    job_id = make_job(fresh_org)
+    worker_id = make_worker(fresh_org)
+    lease = claim_as(worker_id, fresh_org)
+    ref = broker.LeaseRef(worker_id=worker_id, organization_id=fresh_org, job_id=job_id,
+                          lease_token=lease.lease_token)
+    with Session(engine) as session:
+        dest = storage.result_path(session.get(Organization, fresh_org).storage_id, job_id)
+
+    def finish(session: Session, data: bytes) -> str:
+        return broker.finish_result(session, ref, sha256=hashlib.sha256(data).hexdigest(),
+                                    temp_path=storage.stage_bytes(dest, data), size=len(data))
+
+    return job_id, dest, finish
+
+
+def fail_commit(patch, session: Session, dest, after_rollback) -> sqlite3.OperationalError:
+    """Refuse the commit that follows the move; ``after_rollback`` runs before the cleanup."""
+    error = sqlite3.OperationalError("disk I/O error")
+    commit, rollback = session.commit, session.rollback
+
+    def refuse_after_move() -> None:
+        if dest.exists():
+            raise error
+        commit()
+
+    def hooked_rollback() -> None:
+        rollback()
+        after_rollback()
+
+    patch.setattr(session, "commit", refuse_after_move)
+    patch.setattr(session, "rollback", hooked_rollback)
+    return error
+
+
+@pytest.mark.parametrize("same_inode", [False, True])
+def test_finish_result_cleanup_keeps_the_file_of_a_completed_job(finishing, monkeypatch, same_inode):
+    job_id, dest, finish = finishing
+    loser, winner = b'{"synthetic": "loser"}', b'{"synthetic": "winner"}'
+
+    def complete() -> None:
+        with Session(engine) as other:
+            if same_inode:  # the job's status alone must protect the file
+                other.get(Job, job_id).status = JobStatus.COMPLETED
+                other.commit()
+            else:
+                assert finish(other, winner) == "completed"
+
+    with Session(engine) as session, monkeypatch.context() as patch:
+        error = fail_commit(patch, session, dest, complete)
+        with pytest.raises(sqlite3.OperationalError) as raised:
+            finish(session, loser)
+    assert raised.value is error
+    assert job_row(job_id).status == JobStatus.COMPLETED
+    assert dest.read_bytes() == (loser if same_inode else winner)
+
+
+def test_finish_result_keeps_the_winner_when_a_failed_flush_released_the_lock(finishing, monkeypatch, fresh_org):
+    job_id, dest, finish = finishing
+    winner = b'{"synthetic": "winner"}'
+    enqueue = webhooks.enqueue_job_event
+
+    def fail_flush(session, *_args) -> None:
+        session.add(Organization(id=fresh_org, name="duplicate", storage_id="duplicate"))
+        try:
+            session.flush()
+        except IntegrityError:
+            # SQLAlchemy has rolled back already, although the block has not ended.
+            monkeypatch.setattr(webhooks, "enqueue_job_event", enqueue)
+            with Session(engine) as other:
+                assert finish(other, winner) == "completed"
+            raise
+
+    monkeypatch.setattr(webhooks, "enqueue_job_event", fail_flush)
+    with Session(engine) as session, pytest.raises(IntegrityError):
+        finish(session, b'{"synthetic": "loser"}')
+    assert job_row(job_id).status == JobStatus.COMPLETED
+    assert dest.read_bytes() == winner
+
+
+def test_finish_result_leaves_the_file_when_the_cleanup_lock_is_busy(finishing, monkeypatch, caplog):
+    job_id, dest, finish = finishing
+    data = b'{"synthetic": true}'
+
+    def no_wait(dbapi_connection, _record, _proxy) -> None:
+        dbapi_connection.execute("PRAGMA busy_timeout=0")
+
+    event.listen(engine, "checkout", no_wait)
+    try:
+        with closing(sqlite3.connect(engine.url.database, timeout=0, isolation_level=None)) as holder:
+            with Session(engine) as session, monkeypatch.context() as patch:
+                error = fail_commit(patch, session, dest, lambda: holder.execute("BEGIN IMMEDIATE"))
+                with pytest.raises(sqlite3.OperationalError) as raised:
+                    finish(session, data)
+            assert holder.in_transaction
+    finally:
+        event.remove(engine, "checkout", no_wait)
+        engine.dispose()  # pooled connections keep the shortened timeout
+    assert raised.value is error
+    assert dest.read_bytes() == data
+    assert f"Could not clean up the result file of job {job_id}" in caplog.text
+    assert job_row(job_id).status == JobStatus.PROCESSING
+
+    with Session(engine) as session:
+        assert finish(session, data) == "completed"
+    assert job_row(job_id).status == JobStatus.COMPLETED

@@ -90,7 +90,7 @@ def error_responses(
         entry: dict[str, Any] = {"model": Union[tuple(bodies)], "description": "Error: " + ", ".join(described) + "."}
         if error_codes:
             entry["x-error-codes"] = error_codes
-        if HUB_BUSY in error_codes:
+        if HUB_BUSY in error_codes or UPLOAD_LINK_BUSY in error_codes:
             entry["headers"] = {"Retry-After": {
                 "description": "Seconds to wait before sending the request again.",
                 "schema": {"type": "integer"},
@@ -100,6 +100,7 @@ def error_responses(
 
 
 HUB_BUSY = "hub_busy"
+UPLOAD_LINK_BUSY = "upload_link_busy"
 BUSY = {503: [HUB_BUSY]}
 """Error of every route that writes: the hub's database stayed locked (``errors.py``)."""
 JOB_ID = {404: ["job_not_found"], 422: [VALIDATION]}

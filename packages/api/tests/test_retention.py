@@ -124,25 +124,32 @@ def test_unattached_upload_expires_after_one_hour(fresh_org, at):
         assert session.get(Upload, "upl_consumed") is not None
 
 
-def test_expired_upload_link_is_deleted_and_fresh_link_kept(fresh_org, at, test_app, client_headers, wav_bytes):
+def test_expired_upload_link_is_deleted_only_after_the_grace_period(fresh_org, at, test_app, client_headers, wav_bytes):
     with TestClient(test_app) as http:
         headers = client_headers(fresh_org)
         old = http.post("/v1/upload-links", headers=headers).json()
         at(T0 + timedelta(minutes=5))
-        fresh = http.post("/v1/upload-links", headers=headers).json()
+        newer = http.post("/v1/upload-links", headers=headers).json()
 
-        at(T0 + jobs_routes.UPLOAD_LINK_TTL)
+        old_grace_ends = T0 + jobs_routes.UPLOAD_LINK_TTL + maintenance.UPLOAD_LINK_GRACE
+        for inside_grace in (T0 + jobs_routes.UPLOAD_LINK_TTL, old_grace_ends - timedelta(seconds=1)):
+            at(inside_grace)
+            assert maintenance.run_once()["upload_links_expired"] == 0
+            with Session(engine) as session:
+                assert session.get(UploadLink, hash_token(old["token"])) is not None
+
+        at(old_grace_ends)  # the newer link has expired too, but is still inside its grace period
         assert maintenance.run_once()["upload_links_expired"] == 1
         with Session(engine) as session:
             assert session.get(UploadLink, hash_token(old["token"])) is None
-            assert session.get(UploadLink, hash_token(fresh["token"])) is not None
+            assert session.get(UploadLink, hash_token(newer["token"])) is not None
 
         def send(link):
             return http.post("/v1/upload-links/upload", headers={link["token_header"]: link["token"]},
                              files={"file": ("a.wav", wav_bytes, "audio/wav")})
 
-        assert send(fresh).status_code == 201
-        at(T0)  # within the old link's lifetime: refused because its row is gone, not because of the clock
+        at(T0 + timedelta(minutes=5))  # within both lifetimes: old is refused because its row is gone
+        assert send(newer).status_code == 201
         assert send(old).status_code == 401
 
 

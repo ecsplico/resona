@@ -198,6 +198,7 @@ def _contribute(organization_id: str, credential_id: str, upload_id: str, fields
             if moved is not None and moved[1].exists():
                 os.replace(moved[1], moved[0])
             raise
+        storage.sync_committed_dir(dst.parent)
         item = session.get(TestbenchItem, item_id)
         detail = _item_detail(session, item)
     logger.info("Contributed %s testbench item %s", detail["kind"], item_id)

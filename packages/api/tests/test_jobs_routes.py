@@ -1,25 +1,32 @@
 """Behavioral tests for the client job routes (/v1/uploads, /v1/jobs...)."""
 
+import asyncio
 import hashlib
 import io
 import json
+import sqlite3
 import uuid
 import zipfile
+from contextlib import closing
 from datetime import timedelta
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from resona_job_core import Candidate, Endpoint, default_settings
 from resona_job_core.features import known_features
-from resona_api import clock, jobs_routes, releases, storage
+from resona_api import clock, jobs_routes, listen_prerecorded, releases, storage
 from resona_api.admin import approve_worker, enroll_worker, revoke_credential, revoke_worker
 from resona_api.releases import hub_release_id
 from release_approval import approve_release
 from resona_api.auth import hash_token
 from resona_api.db.engine import engine
-from resona_api.db.models import Credential, Job, JobStatus, Organization
+from resona_api.db.models import Credential, Job, JobStatus, Organization, Upload
+from resona_api.errors import install_error_handlers
 
 MAC_AUDIO = Candidate(engine="mlx-whisper", model="mlx-community/whisper-large-v3-mlx", accelerator="metal")
 DEEPGRAM = Endpoint(id="cloud-asr:deepgram", kind="cloud_asr", model="nova-3")
@@ -416,10 +423,224 @@ def test_upload_link_delivers_one_file_into_the_minting_org(http, fresh_org, org
     assert submit(http, headers, {"kind": "audio", "upload_id": up.json()["upload_id"]}).status_code == 202
 
 
-def test_upload_link_is_spent_by_a_rejected_attempt(http, fresh_org, client_headers, wav_bytes):
+def _uploads(org_id) -> list[Upload]:
+    with Session(engine) as session:
+        return list(session.exec(select(Upload).where(Upload.organization_id == org_id)).all())
+
+
+def _before_store(monkeypatch, action) -> None:
+    """Run ``action`` once, after the next upload was received and before it is stored."""
+    store = jobs_routes.store_upload
+
+    def late(*args, **kwargs):
+        monkeypatch.setattr(jobs_routes, "store_upload", store)
+        action()
+        return store(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_routes, "store_upload", late)
+
+
+@pytest.mark.parametrize("data, status", [(b"\xc3\x28 not media", 415), (b"", 422), (b"RIFF" + b"x" * 5000, 413)])
+def test_upload_link_survives_a_rejected_attempt(http, fresh_org, client_headers, wav_bytes, monkeypatch,
+                                                 data, status):
     link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
-    assert _link_upload(http, link, b"\xc3\x28 not media", name="a.bin", ctype="application/octet-stream").status_code == 415
+    with monkeypatch.context() as patch:
+        if status == 413:
+            patch.setattr(jobs_routes, "MAX_UPLOAD_BYTES", 1000)
+        assert _link_upload(http, link, data).status_code == status
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
+    assert _link_upload(http, link, wav_bytes).status_code == 201
     assert _link_upload(http, link, wav_bytes).status_code == 401
+
+
+@pytest.fixture
+def short_busy_timeout():
+    """Writers give up waiting for the write lock after 50 ms instead of 5 s."""
+    def on_checkout(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute("PRAGMA busy_timeout=50")
+
+    event.listen(engine, "checkout", on_checkout)
+    yield
+    event.remove(engine, "checkout", on_checkout)
+    engine.dispose()  # pooled connections keep the shortened timeout
+
+
+def test_upload_link_survives_a_busy_hub(fresh_org, client_headers, wav_bytes, monkeypatch, short_busy_timeout):
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(jobs_routes.router)
+    http = TestClient(app)
+    link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
+
+    # The lock is taken in the hub's worker thread and released here.
+    with closing(sqlite3.connect(engine.url.database, timeout=0, isolation_level=None,
+                                 check_same_thread=False)) as holder:
+        _before_store(monkeypatch, lambda: holder.execute("BEGIN IMMEDIATE"))
+        refused = _link_upload(http, link, wav_bytes)
+        assert holder.in_transaction  # the upload got as far as storing the file
+    assert refused.status_code == 503 and error_code(refused) == "hub_busy"
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
+    assert _link_upload(http, link, wav_bytes).status_code == 201
+    assert _link_upload(http, link, wav_bytes).status_code == 401
+
+
+class _StalledUpload:
+    """An upload whose body stops after ``head`` until :meth:`finish` sends the rest."""
+
+    def __init__(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], head: bytes):
+        self._stalled, self._resume, self._rest = asyncio.Event(), asyncio.Event(), b""
+
+        async def body():
+            yield head
+            self._stalled.set()  # the route consumed ``head`` and waits for more
+            await self._resume.wait()
+            yield self._rest
+
+        self._request = asyncio.create_task(client.post(url, content=body(), headers=headers))
+
+    async def stalled(self) -> "_StalledUpload":
+        waiting = asyncio.create_task(self._stalled.wait())
+        await asyncio.wait({waiting, self._request}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        waiting.cancel()
+        assert self._stalled.is_set(), self._request
+        return self
+
+    async def finish(self, rest: bytes) -> httpx.Response:
+        self._rest = rest
+        self._resume.set()
+        return await asyncio.wait_for(self._request, 10)
+
+    async def disconnect(self) -> None:
+        self._request.cancel()
+        await asyncio.wait({self._request}, timeout=10)
+
+
+MULTIPART = {"Content-Type": "multipart/form-data; boundary=b"}
+MULTIPART_HEAD = b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
+MULTIPART_TAIL = b"\r\n--b--\r\n"
+
+
+def _async_client(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub")
+
+
+def test_upload_link_runs_two_uploads_at_a_time(http, test_app, fresh_org, client_headers, wav_bytes):
+    link, other = (http.post("/v1/upload-links", headers=client_headers(fresh_org)).json() for _ in range(2))
+    url = "/v1/upload-links/upload"
+    token = {link["token_header"]: link["token"]}
+    whole = {"files": {"file": ("a.wav", wav_bytes, "audio/wav")}}
+
+    async def scenario():
+        async with _async_client(test_app) as client:
+            def stall():
+                return _StalledUpload(client, url, {**token, **MULTIPART}, MULTIPART_HEAD + wav_bytes).stalled()
+
+            async def refused():
+                response = await client.post(url, headers=token, **whole)
+                assert response.status_code == 429 and error_code(response) == "upload_link_busy"
+                assert response.headers["Retry-After"] == "5"
+
+            first, second = await stall(), await stall()
+            await refused()
+            elsewhere = await client.post(url, headers={other["token_header"]: other["token"]}, **whole)
+            assert elsewhere.status_code == 201  # the limit is per link
+
+            two_files = b"\r\n" + MULTIPART_HEAD + wav_bytes + MULTIPART_TAIL
+            assert (await second.finish(two_files)).status_code == 422  # a failed upload frees its slot
+            third = await stall()
+            await refused()
+            await third.disconnect()  # and so does a client that goes away
+
+            retry = await client.post(url, headers=token, **whole)
+            assert retry.status_code == 201, retry.text  # while the first attempt still hangs
+            late = await first.finish(MULTIPART_TAIL)
+            assert late.status_code == 401 and error_code(late) == "invalid_upload_link"
+
+    asyncio.run(scenario())
+    assert len(_uploads(fresh_org)) == len(_upload_files(fresh_org)) == 2
+    assert jobs_routes._link_uploads == {}
+
+
+@pytest.mark.parametrize("route", ["/v1/uploads", "/v1/upload-links/upload", "/v1/listen"])
+def test_a_stalled_upload_holds_no_database_connection(fresh_org, client_headers, monkeypatch, route):
+    app = FastAPI()
+    app.include_router(jobs_routes.router)
+    app.include_router(listen_prerecorded.router)
+    headers = client_headers(fresh_org)
+    if route == "/v1/upload-links/upload":
+        link = TestClient(app).post("/v1/upload-links", headers=headers).json()
+        headers = {link["token_header"]: link["token"]}
+    module, name = ((listen_prerecorded, "receive_raw_audio") if route == "/v1/listen"
+                    else (jobs_routes, "receive_upload"))
+    receive, sessions = getattr(module, name), []
+
+    def recorded(request, session, *args, **kwargs):
+        sessions.append(session)
+        return receive(request, session, *args, **kwargs)
+
+    monkeypatch.setattr(module, name, recorded)
+
+    async def scenario():
+        checked_out = engine.pool.checkedout()
+        async with _async_client(app) as client:
+            stalled = await _StalledUpload(client, route, {**headers, **MULTIPART}, MULTIPART_HEAD).stalled()
+            [session] = sessions
+            assert not session.in_transaction()
+            if route == "/v1/upload-links/upload":  # the other routes' credential check has its own session
+                assert engine.pool.checkedout() == checked_out
+            assert (await stalled.finish(b"")).status_code in (415, 422)
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_uploads_with_one_link_store_one_file(http, fresh_org, client_headers, wav_bytes, monkeypatch):
+    link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
+    rivals = []
+    _before_store(monkeypatch, lambda: rivals.append(_link_upload(http, link, wav_bytes)))
+    late = _link_upload(http, link, wav_bytes)
+    assert [r.status_code for r in rivals] == [201]
+    assert late.status_code == 401 and error_code(late) == "invalid_upload_link"
+    [row] = _uploads(fresh_org)
+    assert row.id == rivals[0].json()["upload_id"]
+    assert [path.name for path in _upload_files(fresh_org)] == [f"{row.id}.bin"]
+
+
+def test_upload_link_revoked_while_uploading_stores_nothing(http, fresh_org, client_headers, wav_bytes, monkeypatch):
+    link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
+
+    def revoke():
+        with Session(engine) as session:
+            cred = session.exec(select(Credential).where(Credential.organization_id == fresh_org)).one()
+            revoke_credential(session, cred.id)
+            session.commit()
+
+    _before_store(monkeypatch, revoke)
+    response = _link_upload(http, link, wav_bytes)
+    assert response.status_code == 401 and error_code(response) == "invalid_upload_link"
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
+
+
+def test_upload_link_expiring_while_uploading_still_stores(http, fresh_org, client_headers, wav_bytes, monkeypatch):
+    link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
+    later = clock.now() + jobs_routes.UPLOAD_LINK_TTL + timedelta(seconds=1)
+    _before_store(monkeypatch, lambda: monkeypatch.setattr(clock, "now", lambda: later))
+    assert _link_upload(http, link, wav_bytes).status_code == 201
+    assert _link_upload(http, link, wav_bytes).status_code == 401
+
+
+def test_failed_directory_sync_leaves_no_upload(http, fresh_org, client_headers, wav_bytes, monkeypatch):
+    headers = client_headers(fresh_org)
+    renamed = []
+
+    def fail(directory):
+        renamed.extend(path.name for path in directory.iterdir())
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(storage, "sync_dir", fail)
+    with pytest.raises(OSError, match="sync failed"):
+        upload(http, headers, wav_bytes)
+    assert len(renamed) == 1 and renamed[0].endswith(".bin")  # the failure came after the rename
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
 
 
 def test_upload_link_refused_after_expiry_or_credential_revocation(http, fresh_org, client_headers,

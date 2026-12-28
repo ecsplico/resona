@@ -8,6 +8,8 @@ periodically (and once at startup, which doubles as crash recovery):
 * finished testbench jobs have their results captured into the run's own file
   (:func:`testbench.collect`) before result retention can remove them;
 * unattached uploads are deleted once ``expires_at`` passes (one hour);
+* upload links are deleted an hour after ``expires_at``, so an upload that started
+  before the link expired can still spend it;
 * result files are deleted once ``result_expires_at`` passes (24 hours); the job
   row and its hash-only ``result_manifest`` stay, so the result route answers
   410 ``result_expired`` from ``result_expires_at`` alone;
@@ -42,6 +44,8 @@ log = logging.getLogger(__name__)
 
 METADATA_TTL = timedelta(days=7)
 STAGING_GRACE = timedelta(hours=1)
+UPLOAD_LINK_GRACE = timedelta(hours=1)
+"""How long an expired link's row stays for an upload that started before the expiry."""
 INTERVAL_SECONDS = 30.0
 _TERMINAL = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
 _ATTEMPT_PREFIX = "attempt-"
@@ -78,8 +82,8 @@ def _expire_uploads(session: Session, storage_ids: dict[str, str], now: datetime
 
 
 def _expire_upload_links(session: Session, now: datetime) -> int:
-    """Delete links past their expiry, used or not; a used link is already spent."""
-    due = select(UploadLink).where(UploadLink.expires_at <= now)
+    """Delete links, used or not, once :data:`UPLOAD_LINK_GRACE` has passed since their expiry."""
+    due = select(UploadLink).where(UploadLink.expires_at <= now - UPLOAD_LINK_GRACE)
     if not _any(session, due):
         return 0
     with broker._immediate(session):
@@ -240,4 +244,5 @@ async def maintenance_loop(interval: float = INTERVAL_SECONDS) -> None:
         await asyncio.sleep(interval)
 
 
-__all__ = ["INTERVAL_SECONDS", "METADATA_TTL", "STAGING_GRACE", "last_tick", "maintenance_loop", "run_once"]
+__all__ = ["INTERVAL_SECONDS", "METADATA_TTL", "STAGING_GRACE", "UPLOAD_LINK_GRACE", "last_tick",
+           "maintenance_loop", "run_once"]

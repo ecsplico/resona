@@ -397,7 +397,12 @@ export interface paths {
         put?: never;
         /**
          * Upload With Link
-         * @description Spend an upload link: same multipart ``file`` contract as ``POST /v1/uploads``.
+         * @description Upload one file with a link: same multipart ``file`` contract as ``POST /v1/uploads``.
+         *
+         *     The link is spent only when the file is stored. After a failed attempt (such as 413,
+         *     415, 422 or 503) the same link can be used again until it expires. An upload that
+         *     started before the link expired may finish after it. At most two uploads run with one
+         *     link at a time; a further one gets 429 and may be sent again after ``Retry-After``.
          */
         post: operations["upload_links_upload"];
         delete?: never;
@@ -2798,6 +2803,17 @@ export interface operations {
             /** @description Error: `invalid_upload`, `empty_upload`. */
             422: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Error: `upload_link_busy`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
