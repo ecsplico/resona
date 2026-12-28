@@ -1,5 +1,7 @@
+import contextlib
 import logging
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from sqlalchemy import event
@@ -48,13 +50,44 @@ def validate_database_directory():
 
 validate_database_directory()
 
-engine = create_engine(DATABASE_URL, connect_args={"timeout": 5})
+
+def _sync_wal() -> None:
+    """Fsync the write-ahead log. SQLite keeps no locks on this file, so opening it here is safe."""
+    # No log file: the last connection checkpointed (and synced) it into the database.
+    with contextlib.suppress(FileNotFoundError):
+        fd = os.open(f"{engine.url.database}-wal", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+class _Connection(sqlite3.Connection):
+    """A connection whose commits are durable without fsyncing under the write lock.
+
+    With ``synchronous=FULL`` SQLite fsyncs the write-ahead log inside every commit, while
+    it still holds the database's only write lock: on a stalled disk one tiny commit then
+    blocks every other writer until its busy timeout. ``NORMAL`` drops that fsync, and
+    :meth:`commit` does it right after SQLite released the lock, so a commit still returns
+    only once it is on disk. What remains under the lock is one fsync of the log's header, on
+    the first commit after a checkpoint (about every 1000 log pages).
+    """
+
+    def commit(self) -> None:
+        wrote = self.in_transaction
+        super().commit()
+        if wrote:
+            _sync_wal()
+
+
+engine = create_engine(DATABASE_URL, connect_args={"timeout": 5, "factory": _Connection})
 
 
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(dbapi_connection, _record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA synchronous=NORMAL")  # _Connection.commit syncs after the lock is free
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA busy_timeout=5000")
     cursor.close()

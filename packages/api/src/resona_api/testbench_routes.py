@@ -299,14 +299,8 @@ def _save_reference(session: Session, organization_id: str, item_id: int, text: 
         raise api_error(422, "invalid_reference", "reference text must not be blank")
     _owned_item(session, organization_id, item_id)
     testbench.collect(session, organization_id=organization_id, item_id=item_id)
-    with _immediate(session):
-        item = _owned_item(session, organization_id, item_id)
-        item.reference_text = text
-        item.reference_set_at = clock.now()
-        session.add(item)
-        testbench.rescore(session, item, testbench.storage_id_of(session, item.organization_id))
-    session.refresh(item)
-    return _item_detail(session, item)
+    testbench.set_reference(session, item_id, text)
+    return _item_detail(session, _owned_item(session, organization_id, item_id))
 
 
 @router.put("/items/{item_id}/reference")

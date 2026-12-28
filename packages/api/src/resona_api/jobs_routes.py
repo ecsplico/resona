@@ -610,18 +610,31 @@ async def receive_upload(
             media = _TEXT_TYPE
         if media is None:
             raise api_error(415, "unsupported_media", "unsupported media type")
-        storage.promote(staged, final)
+        sha256 = field.digest.hexdigest()
+        await run_in_threadpool(
+            store_upload, session, organization_id, staged, final,
+            upload_id=upload_id, sha256=sha256, size=field.size, media=media,
+        )
     except BaseException:
         storage.remove_file(staged)
         raise
+    logger.info("Stored %s upload (%d bytes)", media[0], field.size)
+    return {"upload_id": upload_id, "sha256": sha256, "size": field.size}, field.fields
 
+
+def store_upload(session: Session, organization_id: str, staged: Path, final: Path, *,
+                 upload_id: str, sha256: str, size: int, media: tuple[str, str]) -> None:
+    """Promote a staged upload and record it as unattached.
+
+    Waits for the disk and for the database's write lock: never call it on the event loop.
+    """
+    storage.promote(staged, final)
     now = clock.now()
-    sha256 = field.digest.hexdigest()
     session.add(Upload(
         id=upload_id,
         organization_id=organization_id,
         sha256=sha256,
-        size=field.size,
+        size=size,
         media_family=media[0],
         media_type=media[1],
         created_at=now,
@@ -632,8 +645,6 @@ async def receive_upload(
     except BaseException:
         storage.remove_file(final)
         raise
-    logger.info("Stored %s upload (%d bytes)", media[0], field.size)
-    return {"upload_id": upload_id, "sha256": sha256, "size": field.size}, field.fields
 
 
 def discard_upload(organization_id: str, upload_id: str) -> None:
@@ -690,7 +701,7 @@ def _consume_upload_link(session: Session, token: Optional[str]) -> str:
 
 @router.post(
     "/v1/upload-links", status_code=201, operation_id="upload_links_create",
-    response_model=schemas.UploadLinkView, responses=schemas.error_responses(),
+    response_model=schemas.UploadLinkView, responses=schemas.error_responses(schemas.BUSY),
 )
 def create_upload_link(
     request: Request,
@@ -735,7 +746,7 @@ async def upload_with_link(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Spend an upload link: same multipart ``file`` contract as ``POST /v1/uploads``."""
-    organization_id = _consume_upload_link(session, upload_token)
+    organization_id = await run_in_threadpool(_consume_upload_link, session, upload_token)
     stored, _ = await receive_upload(request, session, organization_id, accept_text=True, accept_omr=True)
     return stored
 
@@ -1015,45 +1026,81 @@ def _request_hash(req: JobRequest, upload: Upload | None) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class _Admission:
+    """What a job request is about: the job its key already created, or the upload it may consume."""
+
+    replayed: Job | None
+    upload: Upload | None
+    request_hash: str
+    webhook_endpoint_id: str | None = None
+
+
+def _check_admission(session: Session, organization_id: str, key: str, req: JobRequest) -> _Admission:
+    """Look up the key and check the upload and webhook of a request. Reads only."""
+    # The upload before the key: a request with the same key commits both at once, so an
+    # upload it consumed in between shows up here as unconsumed and its key as a replay.
+    upload = session.get(Upload, req.upload_id)
+    if upload is not None and upload.organization_id != organization_id:
+        upload = None
+    request_hash = _request_hash(req, upload)
+    record = session.get(IdempotencyRecord, (organization_id, key))
+    if record is not None:
+        job = session.get(Job, record.job_id)
+        if record.request_hash != request_hash or job is None:
+            raise api_error(409, "idempotency_conflict",
+                            "Idempotency-Key was already used for a different request")
+        return _Admission(job, upload, request_hash)
+
+    if (
+        upload is None
+        or upload.consumed_by_job_id is not None
+        or clock.as_utc(upload.expires_at) <= clock.now()
+    ):
+        raise api_error(404, "upload_not_found", "upload not found")
+    if upload.media_family != req.kind:
+        raise api_error(422, "kind_mismatch", f"upload is not {req.kind} media")
+    webhook_endpoint_id = None
+    if req.webhook is not None:
+        endpoint = webhooks.get_endpoint(session, organization_id, req.webhook)
+        if endpoint is None:
+            raise api_error(422, "unknown_webhook", "no active webhook endpoint has this name")
+        webhook_endpoint_id = endpoint.id
+    return _Admission(None, upload, request_hash, webhook_endpoint_id)
+
+
+def _accepted(job: Job) -> tuple[int, dict[str, Any]]:
+    return 202, {"job_id": job.id, "status": job.status.value}
+
+
 def _admit(organization_id: str, key: str, req: JobRequest,
            options: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Create the job, consume the upload and record the key in one locked transaction."""
+    """Create the job, consume the upload and record the key in one locked transaction.
+
+    Resolving the execution snapshot and writing the profile document happen before the
+    write lock; the key, the upload and the webhook are checked again under it.
+    """
+    staged_profile: Path | None = None
     moved: tuple[Path, Path] | None = None
     profile_file: Path | None = None
     with Session(engine) as session:
+        admission = _check_admission(session, organization_id, key, req)
+        if admission.replayed is not None:
+            return _accepted(admission.replayed)
+        snapshot, profile_document = _execution_snapshot(
+            session, organization_id, req, options, admission.upload.media_type
+        )
+        storage_id = _storage_id(session, organization_id)
+        src = storage.upload_path(storage_id, req.upload_id)
         try:
+            if profile_document is not None:
+                staged_profile = storage.stage_bytes(src, profile_document)
             with _immediate(session):
-                upload = session.get(Upload, req.upload_id)
-                if upload is not None and upload.organization_id != organization_id:
-                    upload = None
-                request_hash = _request_hash(req, upload)
-                record = session.get(IdempotencyRecord, (organization_id, key))
-                if record is not None:
-                    job = session.get(Job, record.job_id)
-                    if record.request_hash != request_hash or job is None:
-                        raise api_error(409, "idempotency_conflict",
-                                        "Idempotency-Key was already used for a different request")
-                    return 202, {"job_id": job.id, "status": job.status.value}
-
+                admission = _check_admission(session, organization_id, key, req)
+                if admission.replayed is not None:
+                    return _accepted(admission.replayed)
+                upload = admission.upload
                 now = clock.now()
-                if (
-                    upload is None
-                    or upload.consumed_by_job_id is not None
-                    or clock.as_utc(upload.expires_at) <= now
-                ):
-                    raise api_error(404, "upload_not_found", "upload not found")
-                if upload.media_family != req.kind:
-                    raise api_error(422, "kind_mismatch", f"upload is not {req.kind} media")
-                webhook_endpoint_id = None
-                if req.webhook is not None:
-                    endpoint = webhooks.get_endpoint(session, organization_id, req.webhook)
-                    if endpoint is None:
-                        raise api_error(422, "unknown_webhook", "no active webhook endpoint has this name")
-                    webhook_endpoint_id = endpoint.id
-
-                snapshot, profile_document = _execution_snapshot(
-                    session, organization_id, req, options, upload.media_type
-                )
                 job = Job(
                     organization_id=organization_id,
                     kind=req.kind,
@@ -1070,7 +1117,7 @@ def _admit(organization_id: str, key: str, req: JobRequest,
                     profile=(snapshot["postprocess"] or {}).get("name"),
                     language=snapshot["language"],
                     translate=bool(options.get("translate", False)),
-                    webhook_endpoint_id=webhook_endpoint_id,
+                    webhook_endpoint_id=admission.webhook_endpoint_id,
                     created_at=now,
                     updated_at=now,
                 )
@@ -1079,11 +1126,9 @@ def _admit(organization_id: str, key: str, req: JobRequest,
                 upload.consumed_by_job_id = job.id
                 session.add(upload)
                 session.add(IdempotencyRecord(
-                    organization_id=organization_id, key=key, request_hash=request_hash,
+                    organization_id=organization_id, key=key, request_hash=admission.request_hash,
                     job_id=job.id, created_at=now,
                 ))
-                storage_id = _storage_id(session, organization_id)
-                src = storage.upload_path(storage_id, upload.id)
                 dst = storage.job_input_path(storage_id, job.id)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -1091,9 +1136,9 @@ def _admit(organization_id: str, key: str, req: JobRequest,
                 except FileNotFoundError:
                     raise api_error(404, "upload_not_found", "upload not found") from None
                 moved = (src, dst)
-                if profile_document is not None:
+                if staged_profile is not None:
                     profile_file = storage.postprocess_path(storage_id, job.id)
-                    storage.write_bytes_atomic(profile_file, profile_document)
+                    os.replace(staged_profile, profile_file)
                 job_id = job.id
         except BaseException:
             if profile_file is not None:
@@ -1101,6 +1146,10 @@ def _admit(organization_id: str, key: str, req: JobRequest,
             if moved is not None and moved[1].exists():
                 os.replace(moved[1], moved[0])
             raise
+        finally:
+            if staged_profile is not None:
+                storage.remove_file(staged_profile)
+    storage.sync_dir(dst.parent)
     logger.info("Admitted %s job %s (private=%s)", req.kind, job_id, req.private)
     return 202, {"job_id": job_id, "status": JobStatus.PENDING.value}
 
@@ -1305,7 +1354,7 @@ def get_result_markdown(
 
 @router.post(
     "/v1/jobs/{job_id}/cancel", operation_id="jobs_cancel", response_model=schemas.JobView,
-    responses=schemas.error_responses(schemas.JOB_ID),
+    responses=schemas.error_responses({**schemas.JOB_ID, **schemas.BUSY}),
 )
 def cancel_job(
     job_id: int,
@@ -1333,7 +1382,7 @@ def cancel_job(
 
 @router.delete(
     "/v1/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT, operation_id="jobs_delete",
-    responses=schemas.error_responses(schemas.JOB_ID),
+    responses=schemas.error_responses({**schemas.JOB_ID, **schemas.BUSY}),
 )
 def delete_job(
     job_id: int,

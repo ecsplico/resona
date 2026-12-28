@@ -35,6 +35,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, ValidationError
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from . import clock, schemas
 from .auth import Principal, admin_principal
@@ -274,6 +275,11 @@ async def create_evaluation(
 ) -> JSONResponse:
     """Record an evaluation summary (metrics only) for a staged or bundled release."""
     body: EvaluationRequest = await _json_body(request, EvaluationRequest)
+    view = await run_in_threadpool(_record_evaluation, session, principal.organization_id, body)
+    return JSONResponse(view, status_code=201)
+
+
+def _record_evaluation(session: Session, organization_id: str, body: EvaluationRequest) -> dict[str, Any]:
     if not is_known(session, body.release_id):
         raise api_error(422, "release_not_staged", "release is not staged on this hub")
     fixtures = {key: value.model_dump(exclude_none=True) for key, value in body.fixtures.items()}
@@ -284,7 +290,7 @@ async def create_evaluation(
         if declared.language is not None:
             fixtures[fixture_id]["language"] = declared.language
     evaluation = Evaluation(
-        organization_id=principal.organization_id,
+        organization_id=organization_id,
         profile=body.profile,
         execution_profile=body.execution_profile,
         platform=body.platform,
@@ -298,7 +304,7 @@ async def create_evaluation(
     session.add(evaluation)
     session.commit()
     session.refresh(evaluation)
-    return JSONResponse(_view(evaluation), status_code=201)
+    return _view(evaluation)
 
 
 @router.get("/v1/evaluations/{evaluation_id}", tags=[ADMIN])
@@ -342,7 +348,10 @@ async def promote_evaluation(
 ) -> dict[str, Any]:
     """Make a passing evaluation the next baseline and approve its release for the tuple."""
     body: PromoteRequest = await _json_body(request, PromoteRequest)
-    org = principal.organization_id
+    return await run_in_threadpool(_promote, session, principal.organization_id, evaluation_id, body)
+
+
+def _promote(session: Session, org: str, evaluation_id: int, body: PromoteRequest) -> dict[str, Any]:
     now = clock.now()
     with _immediate(session):
         evaluation = _owned(session, org, evaluation_id)

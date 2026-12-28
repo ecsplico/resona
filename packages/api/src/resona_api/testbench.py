@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -207,22 +209,52 @@ def load_run_result(storage_id: str, run: TestbenchRun) -> JobResult | None:
         return None
 
 
-def _score(item: TestbenchItem, run: TestbenchRun, result: JobResult | None) -> None:
-    if item.reference_text is None or result is None:
-        run.wer = run.cer = None
-        return
-    scored = metrics.score(item.reference_text, hypothesis_text(item.kind, result), markdown=item.kind == "document")
-    run.wer, run.cer = scored["wer"], scored["cer"]
+Score = tuple[float | None, float | None]
+"""WER and CER of a run; both None without a reference or a readable result."""
 
 
-def rescore(session: Session, item: TestbenchItem, storage_id: str) -> None:
-    """Score every completed run of ``item`` against its current reference (caller's write transaction)."""
-    runs = session.exec(
-        select(TestbenchRun).where(TestbenchRun.item_id == item.id, TestbenchRun.status == "completed")
-    ).all()
-    for run in runs:
-        _score(item, run, load_run_result(storage_id, run))
-        session.add(run)
+def _score(kind: str, reference: str | None, result: JobResult | None) -> Score:
+    if reference is None or result is None:
+        return None, None
+    scored = metrics.score(reference, hypothesis_text(kind, result), markdown=kind == "document")
+    return scored["wer"], scored["cer"]
+
+
+def _completed_runs(session: Session, item_id: int) -> list[TestbenchRun]:
+    return list(session.exec(
+        select(TestbenchRun).where(TestbenchRun.item_id == item_id, TestbenchRun.status == "completed")
+    ).all())
+
+
+def set_reference(session: Session, item_id: int, text: str) -> bool:
+    """Save ``text`` as the item's reference and score every completed run against it.
+
+    Scoring reads the results and can take seconds, so it runs before the write lock; a run
+    completed meanwhile is scored in another round. False when the item no longer exists.
+    """
+    scores: dict[int, Score] = {}
+    while True:
+        item = session.get(TestbenchItem, item_id)
+        if item is None:
+            return False
+        storage_id = storage_id_of(session, item.organization_id)
+        for run in _completed_runs(session, item_id):
+            if run.id not in scores:
+                scores[run.id] = _score(item.kind, text, load_run_result(storage_id, run))
+        with broker._immediate(session):
+            item = session.get(TestbenchItem, item_id)
+            if item is None:
+                return False
+            runs = _completed_runs(session, item_id)
+            if any(run.id not in scores for run in runs):
+                continue
+            for run in runs:
+                run.wer, run.cer = scores[run.id]
+                session.add(run)
+            item.reference_text = text
+            item.reference_set_at = clock.now()
+            session.add(item)
+            return True
 
 
 def _primary_device(result: JobResult, kind: str) -> str | None:
@@ -233,75 +265,115 @@ def _primary_device(result: JobResult, kind: str) -> str | None:
     return stage.accelerator if stage is not None else None
 
 
-def _finish(run: TestbenchRun, status: str, code: str | None, completed_at) -> bool:
-    run.status = status
-    run.error_code = code
-    run.completed_at = completed_at
-    return True
+@dataclass
+class _Outcome:
+    """What an active run becomes: its new column values and, for a captured result, the
+    staged and final file and the reference the result was scored against."""
+
+    values: dict[str, Any]
+    capture: tuple[Path, Path] | None = None
+    reference: str | None = None
 
 
-def _capture(session: Session, run: TestbenchRun, job: Job, storage_id: str) -> bool:
-    """Copy the completed job's result into the run's own file and fill its metrics."""
+def _ended(status: str, code: str | None, completed_at) -> _Outcome:
+    return _Outcome({"status": status, "error_code": code, "completed_at": completed_at})
+
+
+def _capture(session: Session, run: TestbenchRun, job: Job, storage_id: str) -> _Outcome | None:
+    """Stage a copy of the completed job's result as the run's own file and compute its metrics.
+
+    None when the item was deleted (with its runs) since the run was read.
+    """
     now = clock.now()
     item = session.get(TestbenchItem, run.item_id)
+    if item is None:
+        return None
     try:
         if job.error_code == CONTENT_UNAVAILABLE:
             raise OSError("result content was not restored")
         raw = storage.result_path(storage_id, job.id).read_bytes()
         result = JobResult.model_validate_json(raw)
     except (OSError, ValueError):
-        return _finish(run, "failed", "result_unavailable", now)
-    storage.write_bytes_atomic(storage.testbench_run_path(storage_id, run.id), raw)
-    run.seconds = round(sum(stage.seconds for stage in result.provenance.stages), 3)
-    run.device = _primary_device(result, item.kind)
-    run.runtime_version = result.provenance.runtime_version
-    _score(item, run, result)
-    return _finish(run, "completed", None, job.completed_at or now)
+        return _ended("failed", "result_unavailable", now)
+    outcome = _ended("completed", None, job.completed_at or now)
+    outcome.reference = item.reference_text
+    wer, cer = _score(item.kind, outcome.reference, result)
+    outcome.values.update(
+        seconds=round(sum(stage.seconds for stage in result.provenance.stages), 3),
+        device=_primary_device(result, item.kind),
+        runtime_version=result.provenance.runtime_version,
+        wer=wer,
+        cer=cer,
+    )
+    final = storage.testbench_run_path(storage_id, run.id)
+    outcome.capture = (storage.stage_bytes(final, raw), final)
+    return outcome
 
 
-def _collect_one(session: Session, run: TestbenchRun) -> bool:
-    """Bring one active run in line with its job; True when the row changed."""
+def _outcome(session: Session, run: TestbenchRun) -> _Outcome | None:
+    """What ``run``'s job makes of it, or None when the row is already in line. Changes no row."""
     storage_id = storage_id_of(session, run.organization_id)
     job = session.get(Job, run.job_id) if run.job_id is not None else None
     if job is None:
-        return _finish(run, "failed", "job_lost", clock.now())
+        return _ended("failed", "job_lost", clock.now())
     if job.error_code == broker.JOB_DELETED:
-        return _finish(run, "cancelled", "cancelled", clock.now())
+        return _ended("cancelled", "cancelled", clock.now())
     if job.status == JobStatus.COMPLETED:
         return _capture(session, run, job, storage_id)
     if job.status == JobStatus.FAILED:
-        return _finish(run, "failed", job.error_code or "failed", job.completed_at or clock.now())
+        return _ended("failed", job.error_code or "failed", job.completed_at or clock.now())
     if job.status == JobStatus.CANCELLED:
-        return _finish(run, "cancelled", job.error_code or "cancelled", job.completed_at or clock.now())
+        return _ended("cancelled", job.error_code or "cancelled", job.completed_at or clock.now())
     wanted = "processing" if job.status == JobStatus.PROCESSING else "queued"
-    if run.status == wanted:
-        return False
-    run.status = wanted
-    return True
+    return None if run.status == wanted else _Outcome({"status": wanted})
+
+
+def _collect_one(session: Session, run_id: int) -> bool:
+    """Bring one active run in line with its job; True when the row changed.
+
+    Reading, copying and scoring the result happen before the write lock. Under it the run
+    must still be active and, for a scored result, the item's reference unchanged.
+    """
+    while True:
+        run = session.get(TestbenchRun, run_id)
+        if run is None or run.status not in ACTIVE:
+            return False
+        outcome = _outcome(session, run)
+        if outcome is None:
+            return False
+        try:
+            with broker._immediate(session):
+                run = session.get(TestbenchRun, run_id)
+                if run is None or run.status not in ACTIVE:
+                    return False
+                if outcome.capture is not None:
+                    if session.get(TestbenchItem, run.item_id).reference_text != outcome.reference:
+                        continue
+                    os.replace(*outcome.capture)
+                for name, value in outcome.values.items():
+                    setattr(run, name, value)
+                session.add(run)
+        finally:
+            if outcome.capture is not None:
+                storage.remove_file(outcome.capture[0])
+        if outcome.capture is not None:
+            storage.sync_dir(outcome.capture[1].parent)
+        return True
 
 
 def collect(session: Session, *, organization_id: str | None = None, item_id: int | None = None) -> int:
     """Capture finished jobs of active runs (optionally of one organization or item).
 
-    Each run is settled in its own write transaction. Cheap when nothing is active, so the
-    read routes call it lazily and the maintenance pass calls it for everything. Returns the
-    number of runs whose state changed.
+    Each changed run is settled in its own write transaction. Cheap when nothing changed, so
+    the read routes call it lazily and the maintenance pass calls it for everything. Returns
+    the number of runs whose state changed.
     """
     query = select(TestbenchRun.id).where(TestbenchRun.status.in_(ACTIVE))
     if organization_id is not None:
         query = query.where(TestbenchRun.organization_id == organization_id)
     if item_id is not None:
         query = query.where(TestbenchRun.item_id == item_id)
-    run_ids = list(session.exec(query).all())
-    changed = 0
-    for run_id in run_ids:
-        with broker._immediate(session):
-            run = session.get(TestbenchRun, run_id)
-            if run is None or run.status not in ACTIVE:
-                continue
-            if _collect_one(session, run):
-                session.add(run)
-                changed += 1
+    changed = sum(_collect_one(session, run_id) for run_id in session.exec(query).all())
     session.commit()
     return changed
 
@@ -581,7 +653,7 @@ __all__ = [
     "queue_run",
     "rate",
     "remove_paths",
-    "rescore",
+    "set_reference",
     "storage_id_of",
     "testbench_enabled",
 ]

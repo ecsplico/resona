@@ -18,6 +18,9 @@ periodically (and once at startup, which doubles as crash recovery):
   unaccepted results left behind by terminal jobs, and orphaned job directories
   are removed. Testbench items and captured run results are kept until deleted.
 
+Every step looks for due rows first and takes the database's write lock only when it
+found some, so an idle pass never blocks a writer.
+
 Only counts are logged, never content, filenames or identifiers of content.
 """
 
@@ -28,6 +31,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from . import broker, clock, storage, testbench, webhooks
@@ -54,14 +58,20 @@ def _storage_ids(session: Session) -> dict[str, str]:
     return {org.id: org.storage_id for org in session.exec(select(Organization)).all()}
 
 
+def _any(session: Session, *queries) -> bool:
+    return any(session.exec(query.limit(1)).first() is not None for query in queries)
+
+
 def _expire_uploads(session: Session, storage_ids: dict[str, str], now: datetime) -> int:
+    due = select(Upload).where(Upload.consumed_by_job_id.is_(None), Upload.expires_at <= now)
+    if not _any(session, due):
+        return 0
     expired: list[Path] = []
     # Under the write lock, so a job creation cannot consume an upload being deleted.
     with broker._immediate(session):
-        for upload in session.exec(select(Upload).where(Upload.consumed_by_job_id.is_(None))).all():
-            if _expired(upload.expires_at, now):
-                expired.append(storage.upload_path(storage_ids[upload.organization_id], upload.id))
-                session.delete(upload)
+        for upload in session.exec(due).all():
+            expired.append(storage.upload_path(storage_ids[upload.organization_id], upload.id))
+            session.delete(upload)
     for path in expired:
         storage.remove_file(path)
     return len(expired)
@@ -69,13 +79,14 @@ def _expire_uploads(session: Session, storage_ids: dict[str, str], now: datetime
 
 def _expire_upload_links(session: Session, now: datetime) -> int:
     """Delete links past their expiry, used or not; a used link is already spent."""
-    removed = 0
+    due = select(UploadLink).where(UploadLink.expires_at <= now)
+    if not _any(session, due):
+        return 0
     with broker._immediate(session):
-        for link in session.exec(select(UploadLink)).all():
-            if _expired(link.expires_at, now):
-                session.delete(link)
-                removed += 1
-    return removed
+        links = session.exec(due).all()
+        for link in links:
+            session.delete(link)
+    return len(links)
 
 
 def _expire_results(session: Session, storage_ids: dict[str, str], now: datetime) -> int:
@@ -94,25 +105,26 @@ def _expire_results(session: Session, storage_ids: dict[str, str], now: datetime
 
 def _delete_metadata(session: Session, storage_ids: dict[str, str], now: datetime) -> int:
     cutoff = now - METADATA_TTL
+    ended = select(Job).where(Job.status.in_(_TERMINAL), func.coalesce(Job.completed_at, Job.updated_at) <= cutoff)
+    consumed = select(Upload).where(Upload.consumed_by_job_id.is_not(None), Upload.created_at <= cutoff)
+    records = select(IdempotencyRecord).where(IdempotencyRecord.created_at <= cutoff)
+    if not _any(session, ended, consumed, records):
+        return 0
     job_dirs: list[Path] = []
     upload_files: list[Path] = []
     deleted = 0
     with broker._immediate(session):
-        for job in session.exec(select(Job).where(Job.status.in_(_TERMINAL))).all():
-            if _expired(job.completed_at or job.updated_at, cutoff):
-                job_dirs.append(storage.job_dir(storage_ids[job.organization_id], job.id))
-                session.delete(job)
-                deleted += 1
-        consumed = select(Upload).where(Upload.consumed_by_job_id.is_not(None))
+        for job in session.exec(ended).all():
+            job_dirs.append(storage.job_dir(storage_ids[job.organization_id], job.id))
+            session.delete(job)
+            deleted += 1
         for upload in session.exec(consumed).all():
-            if _expired(upload.created_at, cutoff):
-                upload_files.append(storage.upload_path(storage_ids[upload.organization_id], upload.id))
-                session.delete(upload)
-                deleted += 1
-        for record in session.exec(select(IdempotencyRecord)).all():
-            if _expired(record.created_at, cutoff):
-                session.delete(record)
-                deleted += 1
+            upload_files.append(storage.upload_path(storage_ids[upload.organization_id], upload.id))
+            session.delete(upload)
+            deleted += 1
+        for record in session.exec(records).all():
+            session.delete(record)
+            deleted += 1
     for path in job_dirs:
         storage.remove_tree(path)
     for path in upload_files:

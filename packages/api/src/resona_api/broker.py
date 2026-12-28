@@ -3,7 +3,8 @@
 Database and filesystem logic only, with no HTTP types. The worker routes map
 :class:`BrokerError` onto status codes. Every state change runs in one short
 ``BEGIN IMMEDIATE`` transaction, so concurrent claims serialise on SQLite's
-write lock; no transaction spans polling, transfer or inference.
+write lock; no transaction spans polling, transfer, inference or an fsync, and
+polls and sweeps with nothing to change never take the lock.
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 LEASE_SECONDS = 120
+LAST_SEEN_INTERVAL = timedelta(seconds=30)
+"""How old ``Worker.last_seen`` may get before an idle claim writes it again. Well below
+``jobs_routes.WORKER_ONLINE_WINDOW`` (90 s), so a polling worker always counts as online."""
 RESULT_TTL = timedelta(hours=24)
 MAX_MESSAGE_CHARS = 500
 JOB_DELETED = "deleted"
@@ -130,7 +134,11 @@ def _snapshot_candidates(job: Job) -> list[Candidate]:
 
 @contextmanager
 def _immediate(session: Session) -> Iterator[None]:
-    """Run the block in one ``BEGIN IMMEDIATE`` transaction, committing on success."""
+    """Run the block in one ``BEGIN IMMEDIATE`` transaction, committing on success.
+
+    The block holds the hub's only write lock: do slow work (fsync, reading files, scoring,
+    profile resolution) before it, and enter it only when there is something to change.
+    """
     session.commit()  # end any transaction the caller opened before
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     try:
@@ -368,6 +376,65 @@ def known_features(worker: Worker) -> frozenset[str]:
     return worker_features(reported, worker.runtime_version)
 
 
+def _choose_job(
+    session: Session, worker: Worker, now: datetime, *,
+    requested: set[Candidate], text_jobs: bool, diarize: bool,
+) -> tuple[int, int, Candidate | None] | None:
+    """``(job id, prior attempt, candidate)`` of the oldest pending job ``worker`` may run. Reads only."""
+    allowed = set(_candidates(worker.approved_capabilities)) & requested
+    if not allowed and not text_jobs:
+        return None
+    pending = session.exec(
+        select(Job)
+        .where(
+            Job.organization_id == worker.organization_id,
+            Job.status == JobStatus.PENDING,
+            Job.private == worker.approved_private,
+        )
+        .order_by(Job.id)
+    ).all()
+    if not pending:
+        return None
+    settings = _settings_or_none(session, worker.organization_id)
+    approved_releases = releases.approved_tuples(session, worker.organization_id)
+    release = worker.runtime_version
+    known_releases = {release} if release and releases.is_known(session, release) else set()
+    known = known_features(worker)
+    for job in pending:
+        if job.cancel_requested or _utc(job.deadline_at) <= now or job.attempt >= job.max_attempts:
+            continue
+        if cloud_denied(job, settings):
+            continue
+        if job.kind == "text" and not text_jobs:
+            continue
+        snapshot = _snapshot(job)
+        if wants_diarize(snapshot, job.kind) and not diarize:
+            continue
+        if not job_features(snapshot, job.kind) <= known:
+            continue
+        offered: list[Candidate | None] = (
+            [None] if job.kind == "text" else [c for c in _snapshot_candidates(job) if c in allowed]
+        )
+        for candidate in offered:
+            if releases.may_run(
+                worker_release=worker.runtime_version,
+                purpose=job.purpose,
+                snapshot_release=snapshot.get("release_id"),
+                execution_profile=job.execution_profile,
+                candidate=candidate,
+                approved=approved_releases,
+                known=known_releases,
+            ) and endpoints_assigned(snapshot, job.kind, candidate, worker_id=worker.id, settings=settings):
+                return job.id, job.attempt, candidate
+    return None
+
+
+def _presence_stale(worker: Worker, now: datetime, *, diarize: bool) -> bool:
+    """Whether a claim must record the worker's presence or its changed ``diarize``."""
+    seen = _utc(worker.last_seen)
+    return worker.diarize != diarize or seen is None or now - seen >= LAST_SEEN_INTERVAL
+
+
 def try_claim(
     session: Session,
     *,
@@ -388,67 +455,23 @@ def try_claim(
     and every worker-assigned endpoint of the job assigned to this worker.
     Ineligible jobs are skipped, never modified: non-private jobs whose
     organization disabled cloud processing are failed by :func:`sweep_leases`.
+
+    Every long-polling worker calls this twice a second, so it looks first and takes
+    the write lock only to lease a job or to refresh the worker's presence; the job is
+    chosen again under the lock.
     """
     now = _now()
-    requested = set(capabilities)
+    offer = {"requested": set(capabilities), "text_jobs": text_jobs, "diarize": diarize}
+    worker = _approved_worker(session, worker_id=worker_id, organization_id=organization_id)
+    if not _presence_stale(worker, now, diarize=diarize) and _choose_job(session, worker, now, **offer) is None:
+        return None
     claim: Claim | None = None
     with _immediate(session):
         worker = _approved_worker(session, worker_id=worker_id, organization_id=organization_id)
         worker.last_seen = now
         worker.diarize = diarize
         session.add(worker)
-        allowed = set(_candidates(worker.approved_capabilities)) & requested
-        if not allowed and not text_jobs:
-            return None
-        settings = _settings_or_none(session, organization_id)
-        approved_releases = releases.approved_tuples(session, organization_id)
-        release = worker.runtime_version
-        known_releases = {release} if release and releases.is_known(session, release) else set()
-        known = known_features(worker)
-
-        pending = session.exec(
-            select(Job)
-            .where(
-                Job.organization_id == organization_id,
-                Job.status == JobStatus.PENDING,
-                Job.private == worker.approved_private,
-            )
-            .order_by(Job.id)
-        ).all()
-        chosen: tuple[int, int, Candidate | None] | None = None
-        for job in pending:
-            if job.cancel_requested or _utc(job.deadline_at) <= now or job.attempt >= job.max_attempts:
-                continue
-            if cloud_denied(job, settings):
-                continue
-            if job.kind == "text" and not text_jobs:
-                continue
-            snapshot = _snapshot(job)
-            if wants_diarize(snapshot, job.kind) and not diarize:
-                continue
-            if not job_features(snapshot, job.kind) <= known:
-                continue
-            offered: list[Candidate | None] = (
-                [None] if job.kind == "text" else [c for c in _snapshot_candidates(job) if c in allowed]
-            )
-            eligible = [
-                c
-                for c in offered
-                if releases.may_run(
-                    worker_release=worker.runtime_version,
-                    purpose=job.purpose,
-                    snapshot_release=snapshot.get("release_id"),
-                    execution_profile=job.execution_profile,
-                    candidate=c,
-                    approved=approved_releases,
-                    known=known_releases,
-                )
-                and endpoints_assigned(snapshot, job.kind, c, worker_id=worker.id, settings=settings)
-            ]
-            if eligible:
-                chosen = (job.id, job.attempt, eligible[0])
-                break
-
+        chosen = _choose_job(session, worker, now, **offer)
         if chosen is not None:
             job_id, prior_attempt, pick = chosen
             token = secrets.token_urlsafe(32)
@@ -640,50 +663,58 @@ def fail_job(
     return status
 
 
+def _sweep_due(session: Session, now: datetime) -> list[tuple[Job, str]]:
+    """The jobs :func:`sweep_leases` has to change, each with the reason. Reads only."""
+    due: list[tuple[Job, str]] = []
+    for job in session.exec(select(Job).where(Job.status == JobStatus.PROCESSING)).all():
+        if job.lease_until is not None and _utc(job.lease_until) <= now:
+            due.append((job, "lease_expired"))
+    settings: dict[str, OrganizationSettings | None] = {}
+    for job in session.exec(select(Job).where(Job.status == JobStatus.PENDING)).all():
+        if _utc(job.deadline_at) <= now:
+            due.append((job, "deadline_exceeded"))
+        elif not job.private:
+            if job.organization_id not in settings:
+                settings[job.organization_id] = _settings_or_none(session, job.organization_id)
+            if cloud_denied(job, settings[job.organization_id]):
+                due.append((job, "policy_denied"))
+    tombstones = select(Job).where(Job.status == JobStatus.CANCELLED, Job.error_code == JOB_DELETED)
+    for job in session.exec(tombstones).all():
+        if job.lease_until is None or _utc(job.lease_until) <= now:
+            due.append((job, JOB_DELETED))
+    return due
+
+
 def sweep_leases(session: Session) -> int:
     """Requeue or fail expired leases, fail pending jobs past their deadline or no longer
     allowed by policy, and purge deleted-job tombstones whose lease is dead. Returns rows changed."""
     now = _now()
+    if not _sweep_due(session, now):
+        return 0
     ended: list[tuple[str, int]] = []
-    changed = 0
     with _immediate(session):
         storage_ids = {org.id: org.storage_id for org in session.exec(select(Organization)).all()}
-        settings: dict[str, OrganizationSettings | None] = {}
-        for job in session.exec(select(Job).where(Job.status == JobStatus.PROCESSING)).all():
-            if job.lease_until is None or _utc(job.lease_until) > now:
+        due = _sweep_due(session, now)
+        for job, reason in due:
+            job_id, storage_id = job.id, storage_ids[job.organization_id]
+            if reason == JOB_DELETED:
+                session.delete(job)
+                ended.append((storage_id, job_id))
                 continue
-            if job.cancel_requested:
+            if reason != "lease_expired":
+                _finish_terminal(session, job, JobStatus.FAILED, reason, now)
+                if reason == "policy_denied":
+                    job.error_message = "cloud processing is disabled for this organization"
+            elif job.cancel_requested:
                 _finish_terminal(session, job, JobStatus.CANCELLED, "cancelled", now)
             else:
-                _release(session, job, now, code="lease_expired", retryable=True)
+                _release(session, job, now, code=reason, retryable=True)
             session.add(job)
-            changed += 1
             if job.status in (JobStatus.FAILED, JobStatus.CANCELLED):
-                ended.append((storage_ids[job.organization_id], job.id))
-        for job in session.exec(select(Job).where(Job.status == JobStatus.PENDING)).all():
-            if _utc(job.deadline_at) <= now:
-                _finish_terminal(session, job, JobStatus.FAILED, "deadline_exceeded", now)
-            elif not job.private:
-                if job.organization_id not in settings:
-                    settings[job.organization_id] = _settings_or_none(session, job.organization_id)
-                if not cloud_denied(job, settings[job.organization_id]):
-                    continue
-                _finish_terminal(session, job, JobStatus.FAILED, "policy_denied", now)
-                job.error_message = "cloud processing is disabled for this organization"
-            else:
-                continue
-            session.add(job)
-            changed += 1
-            ended.append((storage_ids[job.organization_id], job.id))
-        tombstones = select(Job).where(Job.status == JobStatus.CANCELLED, Job.error_code == JOB_DELETED)
-        for job in session.exec(tombstones).all():
-            if job.lease_until is None or _utc(job.lease_until) <= now:
-                ended.append((storage_ids[job.organization_id], job.id))
-                session.delete(job)
-                changed += 1
+                ended.append((storage_id, job_id))
     for storage_id, job_id in ended:
         _remove_input(storage_id, job_id)
-    return changed
+    return len(due)
 
 
 __all__ = [

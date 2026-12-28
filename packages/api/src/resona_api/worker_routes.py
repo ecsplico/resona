@@ -296,7 +296,7 @@ async def job_result(
                 digest.update(chunk)
                 handle.write(chunk)
             handle.flush()
-            os.fsync(handle.fileno())
+            await run_in_threadpool(os.fsync, handle.fileno())
         if digest.hexdigest() != expected:
             raise _error(422, "checksum_mismatch", "result body does not match its checksum")
         try:

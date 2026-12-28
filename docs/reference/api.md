@@ -30,6 +30,10 @@ Hub operator credentials are issued only with `resona-admin` on the server, neve
 
 Error bodies have the form `{"error": "<code>", "message": "<safe text>"}`.
 
+### Busy hub: `503 hub_busy`
+
+The hub's database takes one writer at a time. A request (client, admin or worker route) that waits longer than 5 seconds for its turn gets `503 hub_busy` with `Retry-After: 5`: wait that many seconds and send it again. The write that was refused did not happen. For `POST /v1/jobs` use the same `Idempotency-Key`. A [single-use upload link](#upload-through-a-single-use-link) may already be spent; if the second attempt gets `401 invalid_upload_link`, create a new link.
+
 ## Endpoints
 
 ### Health and readiness (no auth)

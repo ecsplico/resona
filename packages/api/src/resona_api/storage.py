@@ -94,21 +94,42 @@ def _fsync_file(path: Path) -> None:
         os.close(fd)
 
 
+def sync_dir(directory: Path) -> None:
+    """Make renames into ``directory`` durable."""
+    _fsync_file(directory)
+
+
+def stage_bytes(final: Path, data: bytes) -> Path:
+    """Write ``data`` durably to a staging file beside ``final`` and return its path.
+
+    For content published inside a write transaction: only the ``os.replace`` onto the
+    final name happens under the database's write lock, never the fsync.
+    """
+    staged = staging_path(final)
+    try:
+        staged.write_bytes(data)
+        _fsync_file(staged)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
+
+
 def promote(staged: Path, final: Path) -> None:
     """Atomically move a fully written staged file to its final name."""
     _fsync_file(staged)
     os.replace(staged, final)
-    _fsync_file(final.parent)
+    sync_dir(final.parent)
 
 
 def write_bytes_atomic(final: Path, data: bytes) -> None:
-    staged = staging_path(final)
+    staged = stage_bytes(final, data)
     try:
-        staged.write_bytes(data)
-        promote(staged, final)
+        os.replace(staged, final)
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
+    sync_dir(final.parent)
 
 
 def remove_file(path: Path) -> None:
