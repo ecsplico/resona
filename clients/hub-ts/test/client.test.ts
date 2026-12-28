@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createHubClient, HubError, SyncWaitTimeout, type JobView } from "../src/index.js";
 
@@ -102,6 +102,82 @@ describe("submitJob", () => {
     expect(await mock.requests[0]!.json()).toEqual({
       kind: "text", upload_id: "up-9", profile: "cleanup", context,
     });
+  });
+});
+
+describe("upload", () => {
+  const stored = () => json(201, { upload_id: "up-9", sha256: "00", size: 3 });
+  const busy = (retryAfter?: string) => () => {
+    const response = json(503, { error: "hub_busy", message: "try again" });
+    if (retryAfter !== undefined) response.headers.set("Retry-After", retryAfter);
+    return response;
+  };
+  const file = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks a busy hub again with the whole file", async () => {
+    const mock = mockFetch(busy(), busy(), stored);
+    const uploaded = await client(mock.fetch).upload(file, "memo.wav");
+
+    expect(uploaded.upload_id).toBe("up-9");
+    expect(mock.requests).toHaveLength(3);
+    for (const request of mock.requests) {
+      const sent = (await request.formData()).get("file") as File;
+      expect(sent.name).toBe("memo.wav");
+      expect(new Uint8Array(await sent.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    }
+  });
+
+  it("waits as long as Retry-After says, at most 10 s", async () => {
+    vi.useFakeTimers();
+    const mock = mockFetch(busy("5"), busy("3600"), stored);
+    const uploaded = client(mock.fetch).upload(file);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(mock.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mock.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(mock.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await uploaded).upload_id).toBe("up-9");
+  });
+
+  it("gives up after three attempts", async () => {
+    const mock = mockFetch(busy(), busy(), busy());
+    const error = await client(mock.fetch).upload(file).catch((e) => e);
+    expect(error).toBeInstanceOf(HubError);
+    expect(error).toMatchObject({ status: 503, code: "hub_busy" });
+    expect(mock.requests).toHaveLength(3);
+  });
+
+  it.each([
+    ["another 503", () => json(503, { error: "unavailable", message: "proxy" })],
+    ["a 504", () => json(504, { error: "timeout", message: "proxy" })],
+    ["a 4xx", () => json(413, { error: "too_large", message: "too large" })],
+    ["a transport error", () => {
+      throw new TypeError("fetch failed");
+    }],
+  ])("does not retry %s", async (_name, failure) => {
+    const mock = mockFetch(failure, stored);
+    await expect(client(mock.fetch).upload(file)).rejects.toThrow();
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it("stops waiting when the signal aborts", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const mock = mockFetch(busy("5"), stored);
+    const stopped = expect(
+      client(mock.fetch).upload(file, undefined, { signal: controller.signal }),
+    ).rejects.toThrow("stopped");
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort(new Error("stopped"));
+    await stopped;
+    expect(mock.requests).toHaveLength(1);
   });
 });
 

@@ -92,6 +92,8 @@ export const MAX_MARKDOWN_CHUNK_CHARS = 32768;
 
 const POST_JOB_ATTEMPTS = 3;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const UPLOAD_ATTEMPTS = 3;
+const MAX_RETRY_AFTER_MS = 10_000;
 
 /** A non-2xx hub response: `code` is the machine-readable `error` of the body (null if absent). */
 export class HubError extends Error {
@@ -149,7 +151,10 @@ export interface HubClientOptions {
   token: string;
   /** Fetch implementation; defaults to the global `fetch`. */
   fetch?: (input: Request) => Promise<Response>;
-  /** Delay before retry `attempt` (1, 2) of `POST /v1/jobs`; default 0.5 s · 2^attempt, at most 4 s. */
+  /**
+   * Delay before retry `attempt` (1, 2) of `POST /v1/jobs`, and of an upload when the hub's 503
+   * has no `Retry-After`; default 0.5 s · 2^attempt, at most 4 s.
+   */
   retryDelayMs?: (attempt: number) => number;
 }
 
@@ -162,7 +167,11 @@ export interface WaitOptions {
 export interface HubClient {
   /** Typed `openapi-fetch` client for every route of the contract. */
   readonly api: Client<paths>;
-  /** `POST /v1/uploads`: one file for one later job. */
+  /**
+   * `POST /v1/uploads`: one file for one later job. A hub that is too busy to store it
+   * (503 `hub_busy`) is asked again, up to three attempts in all, after the time its
+   * `Retry-After` names (at most 10 s).
+   */
   upload(file: Blob, filename?: string, init?: { signal?: AbortSignal }): Promise<UploadView>;
   /**
    * `POST /v1/jobs` (after `upload` when `file` is given). The `Idempotency-Key` is generated
@@ -194,6 +203,12 @@ export interface HubClient {
 
 function defaultRetryDelay(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 4000);
+}
+
+/** `Retry-After` in ms, capped; null when absent, unreadable (CORS) or not in seconds. */
+function retryAfterMs(response: Response): number | null {
+  const value = response.headers.get("Retry-After");
+  return value !== null && /^\d+$/.test(value) ? Math.min(Number(value) * 1000, MAX_RETRY_AFTER_MS) : null;
 }
 
 // Executor form, not Promise.withResolvers: that needs Node 22, the package supports Node 20.
@@ -239,7 +254,15 @@ export function createHubClient(options: HubClientOptions): HubClient {
     const form = new FormData();
     const name = filename ?? (typeof File !== "undefined" && file instanceof File ? file.name : "upload");
     form.append("file", file, name);
-    return json<UploadView>(await request("/v1/uploads", { method: "POST", body: form, signal: init?.signal }));
+    for (let attempt = 1; ; attempt++) {
+      const response = await request("/v1/uploads", { method: "POST", body: form, signal: init?.signal });
+      if (response.ok) return (await response.json()) as UploadView;
+      const error = await HubError.fromResponse(response);
+      // hub_busy only: nothing was stored. After any other failure a second upload could be a
+      // duplicate, since uploads carry no idempotency key.
+      if (attempt === UPLOAD_ATTEMPTS || error.status !== 503 || error.code !== "hub_busy") throw error;
+      await sleep(retryAfterMs(response) ?? retryDelay(attempt), init?.signal);
+    }
   }
 
   async function postJob(body: JobRequest, key: string, signal?: AbortSignal): Promise<JobAccepted> {
