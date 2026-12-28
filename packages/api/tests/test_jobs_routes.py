@@ -581,13 +581,11 @@ def test_a_stalled_upload_holds_no_database_connection(fresh_org, client_headers
     monkeypatch.setattr(module, name, recorded)
 
     async def scenario():
-        checked_out = engine.pool.checkedout()
         async with _async_client(app) as client:
             stalled = await _StalledUpload(client, route, {**headers, **MULTIPART}, MULTIPART_HEAD).stalled()
             [session] = sessions
             assert not session.in_transaction()
-            if route == "/v1/upload-links/upload":  # the other routes' credential check has its own session
-                assert engine.pool.checkedout() == checked_out
+            assert engine.pool.checkedout() == 0
             assert (await stalled.finish(b"")).status_code in (415, 422)
 
     asyncio.run(scenario())
@@ -1343,6 +1341,43 @@ def test_empty_and_unsupported_uploads_are_rejected(http, fresh_org, client_head
     assert empty.status_code == 422 and error_code(empty) == "empty_upload"
     unsupported = upload(http, headers, b"\x7fELF\x02\x01\x01\x00", name="x", ctype="application/octet-stream")
     assert unsupported.status_code == 415 and error_code(unsupported) == "unsupported_media"
+
+
+# How a transfer can break off: what follows the file's bytes when the body ends.
+TRUNCATED = {
+    "mid-file": b"",
+    "before-boundary": b"\r\n",
+    "inside-boundary": b"\r\n--b",
+    "one-hyphen-short": b"\r\n--b-",
+    "in-the-next-part": b'\r\n--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhal',
+}
+
+
+@pytest.mark.parametrize("rest", TRUNCATED.values(), ids=TRUNCATED)
+def test_truncated_upload_is_422_and_leaves_nothing(http, fresh_org, client_headers, wav_bytes, rest):
+    data = wav_bytes[:-100] if rest == b"" else wav_bytes
+    resp = http.post("/v1/uploads", content=MULTIPART_HEAD + data + rest,
+                     headers={**client_headers(fresh_org), **MULTIPART})
+    assert resp.status_code == 422 and error_code(resp) == "invalid_upload"
+    body = resp.json()
+    assert (body.get("message") or body["detail"]["message"]) == "incomplete multipart body"
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
+
+
+def test_closing_boundary_without_trailing_crlf_is_accepted(http, fresh_org, client_headers, wav_bytes):
+    resp = http.post("/v1/uploads", content=MULTIPART_HEAD + wav_bytes + b"\r\n--b--",
+                     headers={**client_headers(fresh_org), **MULTIPART})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["sha256"] == hashlib.sha256(wav_bytes).hexdigest()
+
+
+def test_upload_link_survives_a_truncated_attempt(http, fresh_org, client_headers, wav_bytes):
+    link = http.post("/v1/upload-links", headers=client_headers(fresh_org)).json()
+    cut = http.post("/v1/upload-links/upload", content=MULTIPART_HEAD + wav_bytes[:-100],
+                    headers={link["token_header"]: link["token"], **MULTIPART})
+    assert cut.status_code == 422 and error_code(cut) == "invalid_upload"
+    assert _uploads(fresh_org) == [] and _upload_files(fresh_org) == []
+    assert _link_upload(http, link, wav_bytes).status_code == 201
 
 
 # ── Credentials ──────────────────────────────────────────────────────────────

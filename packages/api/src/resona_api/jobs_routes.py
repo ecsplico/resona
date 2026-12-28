@@ -473,6 +473,8 @@ class _FileField:
     With ``text_limit`` the file may also be text (``text``): once it is past
     ``text_limit`` bytes, still valid text and not media by its magic bytes, the
     stream stops with :class:`_TooLarge` instead of reaching ``limit``.
+    ``complete`` turns true at the closing boundary: the parser itself accepts a
+    body that breaks off before it.
     """
 
     def __init__(self, target, limit: int, *, text_limit: int | None = None) -> None:
@@ -487,6 +489,7 @@ class _FileField:
         self._form: bytearray | None = None
         self.fields: dict[str, str] = {}
         self.seen = 0
+        self.complete = False
         self.size = 0
         self.head = b""
         self.digest = hashlib.sha256()
@@ -500,6 +503,7 @@ class _FileField:
             "on_headers_finished": self._headers_finished,
             "on_part_data": self._part_data,
             "on_part_end": self._part_end,
+            "on_end": self._end,
         }
 
     def _part_begin(self) -> None:
@@ -560,6 +564,9 @@ class _FileField:
         self._form = None
         self._active = False
 
+    def _end(self) -> None:
+        self.complete = True
+
 
 def _too_large(message: str | None = None) -> Exception:
     return api_error(413, "too_large", message or f"upload exceeds {MAX_UPLOAD_BYTES} bytes")
@@ -606,6 +613,8 @@ async def receive_upload(
                 raise api_error(422, "invalid_upload", "form fields are too many, too large or not text") from None
             except MultipartParseError:
                 raise api_error(422, "invalid_upload", "malformed multipart body") from None
+        if not field.complete:
+            raise api_error(422, "invalid_upload", "incomplete multipart body")
         if field.seen != 1:
             raise api_error(422, "invalid_upload", "exactly one 'file' field is required")
         if field.size == 0:

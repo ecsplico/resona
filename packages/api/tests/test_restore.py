@@ -41,6 +41,7 @@ def hub(tmp_path, monkeypatch):
     isolated = create_engine(f"sqlite:///{db_dir / 'hub.sqlite'}", connect_args={"timeout": 5})
     event.listen(isolated, "connect", db_engine._sqlite_pragmas)
     monkeypatch.setattr(db_engine, "engine", isolated)
+    monkeypatch.setattr(auth, "engine", isolated)
     monkeypatch.setattr(storage, "DATA_PATH", data_dir)
     monkeypatch.setattr(hublock, "DB_PATH", db_dir)
     db_engine.create_db_and_tables()
@@ -101,7 +102,6 @@ def _api(token: str) -> TestClient:
             yield s
 
     app.dependency_overrides[deps.get_db_session] = session
-    app.dependency_overrides[auth._db_session] = session
     # Not entered as a context manager: the real lifespan (hub lock, maintenance) stays off.
     return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
