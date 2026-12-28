@@ -1818,6 +1818,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Authentication">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#busy-hub-503-hub_busy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Busy hub: 503 hub_busy
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3078,6 +3095,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Authentication">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#busy-hub-503-hub_busy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Busy hub: 503 hub_busy
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3533,6 +3567,8 @@
 <p>Roles: <code>client</code> (submit and read jobs, read settings), <code>org_admin</code> (also change settings and profiles, manage its own organization through <code>/v1/admin</code>), <code>hub_operator</code> (manages every organization through <code>/v1/admin</code> and <code>/admin</code>; no job content, settings writes or promotion), <code>worker</code> (worker routes only).</p>
 <p>Hub operator credentials are issued only with <code>resona-admin</code> on the server, never over HTTP. They still need <code>--organization</code> (a home organization); the role itself grants cross-organization access.</p>
 <p>Error bodies have the form <code>{"error": "&lt;code&gt;", "message": "&lt;safe text&gt;"}</code>.</p>
+<h3 id="busy-hub-503-hub_busy">Busy hub: <code>503 hub_busy</code><a class="headerlink" href="#busy-hub-503-hub_busy" title="Permanent link">&para;</a></h3>
+<p>The hub's database takes one writer at a time. A request (client, admin or worker route) that waits longer than 5 seconds for its turn gets <code>503 hub_busy</code> with <code>Retry-After: 5</code>: wait that many seconds and send it again. The write that was refused did not happen. For <code>POST /v1/jobs</code> use the same <code>Idempotency-Key</code>. A <a href="#upload-through-a-single-use-link">single-use upload link</a> may already be spent; if the second attempt gets <code>401 invalid_upload_link</code>, create a new link. The Python and TypeScript clients repeat <code>POST /v1/uploads</code> and <code>POST /v1/jobs</code> themselves, up to three attempts; every other call is yours to repeat.</p>
 <h2 id="endpoints">Endpoints<a class="headerlink" href="#endpoints" title="Permanent link">&para;</a></h2>
 <h3 id="health-and-readiness-no-auth">Health and readiness (no auth)<a class="headerlink" href="#health-and-readiness-no-auth" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>GET /health

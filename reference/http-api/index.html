@@ -4459,7 +4459,7 @@
 <li>TypeScript client: <code>clients/hub-ts</code> (<code>@ecsplico/resona-hub-client</code>, bun, ESM, runtime dependency <code>openapi-fetch</code> only) types every route from <code>src/schema.d.ts</code>, generated from this document by <code>openapi-typescript</code> (<code>just contract</code> regenerates both; CI workflow <code>clients.yml</code> fails when the committed types differ). On top of the typed <code>api</code> client it adds <code>HubError{status, code, message}</code>, <code>upload</code>, <code>submitJob</code> (one <code>Idempotency-Key</code> per call, reused on retries after transport errors and 502–504, as <code>resona-client</code> does), <code>waitForJob</code>, <code>resultMarkdown</code> (range reads joined), <code>listenPrerecorded</code> (<code>POST /v1/listen</code>, <code>SyncWaitTimeout</code> with <code>jobId</code> on 504), hand-written types and <code>openListen</code> for <code>WS /v1/listen</code>, and <code>verifyWebhook</code> (Standard Webhooks via WebCrypto). Quick start: <code>clients/hub-ts/README.md</code>.</li>
 <li>This page is rendered from the committed document at docs build time by the MkDocs hook <code>scripts/mkdocs_openapi.py</code> (no network).</li>
 </ul>
-<p>Contract version <code>0.2.11</code> (OpenAPI 3.1.0).</p>
+<p>Contract version <code>0.2.12</code> (OpenAPI 3.1.0).</p>
 <h2 id="operations">Operations<a class="headerlink" href="#operations" title="Permanent link">&para;</a></h2>
 <h3 id="get-health"><code>GET /health</code><a class="headerlink" href="#get-health" title="Permanent link">&para;</a></h3>
 <p>Operation id: <code>health_get</code></p>
@@ -4644,6 +4644,11 @@ stored profiles that include this one must still resolve with the new revision.<
 <td>Error: <code>invalid_profile_name</code>, <code>invalid_profile</code>, rejected parameters.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a> or <a href="#schema-ValidationErrorBody">ValidationErrorBody</a></td>
 </tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
 </tbody>
 </table>
 <h3 id="delete-profilesname"><code>DELETE /profiles/{name}</code><a class="headerlink" href="#delete-profilesname" title="Permanent link">&para;</a></h3>
@@ -4708,6 +4713,11 @@ stored profiles that include this one must still resolve with the new revision.<
 <tr>
 <td>422</td>
 <td>Error: <code>invalid_profile_name</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
 </tbody>
@@ -4888,6 +4898,11 @@ active webhook endpoint notified when the job ends). Admission is identical to
 <tr>
 <td>502</td>
 <td>The job failed: <code>error</code> is the job's own error code (open set, e.g. <code>unsupported_input</code>), <code>job_failed</code> when it has none.</td>
+<td><code>application/json</code>: <a href="#schema-JobErrorBody">JobErrorBody</a></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
 <td><code>application/json</code>: <a href="#schema-JobErrorBody">JobErrorBody</a></td>
 </tr>
 <tr>
@@ -5088,6 +5103,11 @@ active webhook endpoint notified when the job ends). Admission is identical to
 <td>Error: <code>invalid_request</code>, <code>invalid_options</code>, <code>invalid_instructions</code>, <code>invalid_context</code>, <code>invalid_profile</code>, <code>kind_mismatch</code>, <code>no_candidates</code>, <code>role_unassigned</code>, <code>unapproved_override</code>, <code>unknown_webhook</code>, <code>profile_required</code>, <code>release_not_staged</code>.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
 </tbody>
 </table>
 <h3 id="get-v1jobsjob_id"><code>GET /v1/jobs/{job_id}</code><a class="headerlink" href="#get-v1jobsjob_id" title="Permanent link">&para;</a></h3>
@@ -5212,6 +5232,11 @@ worker cannot resurrect it; the maintenance sweep then purges it.</p>
 <td>Error: rejected parameters.</td>
 <td><code>application/json</code>: <a href="#schema-ValidationErrorBody">ValidationErrorBody</a></td>
 </tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
 </tbody>
 </table>
 <h3 id="post-v1jobsjob_idcancel"><code>POST /v1/jobs/{job_id}/cancel</code><a class="headerlink" href="#post-v1jobsjob_idcancel" title="Permanent link">&para;</a></h3>
@@ -5271,6 +5296,11 @@ worker cannot resurrect it; the maintenance sweep then purges it.</p>
 <td>422</td>
 <td>Error: rejected parameters.</td>
 <td><code>application/json</code>: <a href="#schema-ValidationErrorBody">ValidationErrorBody</a></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
 </tbody>
 </table>
@@ -5610,6 +5640,11 @@ identical to <code>POST /v1/jobs</code>.</p>
 <td><code>application/json</code>: <a href="#schema-JobErrorBody">JobErrorBody</a></td>
 </tr>
 <tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-JobErrorBody">JobErrorBody</a></td>
+</tr>
+<tr>
 <td>504</td>
 <td>Error: <code>timeout</code>. The job keeps running; <code>job_id</code> and the <code>Location</code> header name it.</td>
 <td><code>application/json</code>: <a href="#schema-JobErrorBody">JobErrorBody</a></td>
@@ -5762,6 +5797,11 @@ listed local engine.</p>
 <td>Error: an uncoded <code>detail</code> message.</td>
 <td><code>application/json</code>: <a href="#schema-DetailErrorBody">DetailErrorBody</a></td>
 </tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
 </tbody>
 </table>
 <h3 id="post-v1upload-links"><code>POST /v1/upload-links</code><a class="headerlink" href="#post-v1upload-links" title="Permanent link">&para;</a></h3>
@@ -5793,6 +5833,11 @@ through a model. Only the token's hash is stored.</p>
 <tr>
 <td>403</td>
 <td>Error: <code>forbidden</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
 </tbody>
@@ -5855,6 +5900,11 @@ through a model. Only the token's hash is stored.</p>
 <td>Error: <code>invalid_upload</code>, <code>empty_upload</code>.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
 </tbody>
 </table>
 <h3 id="post-v1uploads"><code>POST /v1/uploads</code><a class="headerlink" href="#post-v1uploads" title="Permanent link">&para;</a></h3>
@@ -5898,6 +5948,11 @@ through a model. Only the token's hash is stored.</p>
 <tr>
 <td>422</td>
 <td>Error: <code>invalid_upload</code>, <code>empty_upload</code>.</td>
+<td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Error: <code>hub_busy</code>.</td>
 <td><code>application/json</code>: <a href="#schema-ErrorBody">ErrorBody</a></td>
 </tr>
 </tbody>

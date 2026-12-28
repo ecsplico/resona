@@ -2097,7 +2097,7 @@
   },
   "info": {
     "title": "resona-api",
-    "version": "0.2.11"
+    "version": "0.2.12"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2265,6 +2265,27 @@
             "description": "Error: `invalid_profile_name`.",
             "x-error-codes": [
               "invalid_profile_name"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
             ]
           }
         },
@@ -2487,6 +2508,27 @@
             "x-error-codes": [
               "invalid_profile_name",
               "invalid_profile"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
             ]
           }
         },
@@ -2833,6 +2875,27 @@
             "description": "The job failed: `error` is the job's own error code (open set, e.g. `unsupported_input`), `job_failed` when it has none.",
             "x-error-codes": [
               "job_failed"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
             ]
           },
           "504": {
@@ -3189,6 +3252,27 @@
               "profile_required",
               "release_not_staged"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
           }
         },
         "security": [
@@ -3270,6 +3354,27 @@
               }
             },
             "description": "Error: rejected parameters."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
           }
         },
         "security": [
@@ -3443,6 +3548,27 @@
               }
             },
             "description": "Error: rejected parameters."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
           }
         },
         "security": [
@@ -4104,6 +4230,27 @@
               "job_failed"
             ]
           },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
+          },
           "504": {
             "content": {
               "application/json": {
@@ -4367,6 +4514,27 @@
               }
             },
             "description": "Error: an uncoded `detail` message."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
           }
         },
         "security": [
@@ -4420,6 +4588,27 @@
             "description": "Error: `forbidden`.",
             "x-error-codes": [
               "forbidden"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
             ]
           }
         },
@@ -4520,6 +4709,27 @@
               "invalid_upload",
               "empty_upload"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
+            ]
           }
         },
         "summary": "Upload With Link",
@@ -4608,6 +4818,27 @@
             "x-error-codes": [
               "invalid_upload",
               "empty_upload"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error: `hub_busy`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before sending the request again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "x-error-codes": [
+              "hub_busy"
             ]
           }
         },
